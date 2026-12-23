@@ -2,8 +2,10 @@
 // item: the zotero:// links other annotation comments and notes carry,
 // turned around, and Zotero's own references in notes (2026-10-26): a
 // citation (`span.citation[data-citation]`) and a quoted annotation
-// (`[data-annotation]`), each marked as such. A link is enough; no
-// symmetric relation is written.
+// (`[data-annotation]`), each marked as such -- in the note's STORED HTML;
+// an open editor draws most of them without those attributes, so there they
+// are found in its model (wvBlModelRefs, GitHub #79 / #80). A link is
+// enough; no symmetric relation is written.
 //
 // The index is DERIVED and never stored (links are plain Zotero data,
 // backlinks are a view over them -- the no-plugin-only-data rule): two SQL
@@ -33,23 +35,40 @@
 // Mixed onto WeaveroPlugin.prototype from src/index.ts via defineProperties.
 
 import { wvHtmlEl, wvPopupHost } from "../lib/dom";
+import { wvOnRealHover } from "../lib/hover";
 import { wvLivePlugin } from "../lib/live";
+import { wvOpenedInstance } from "../lib/compat";
 import { wvInjectStyle, wvRemoveStyle } from "../lib/style";
 import { wvMenuItem, wvMenuSeparator } from "../lib/menu";
 import { wvMainWins } from "../lib/windows";
-import { urlPattern, schemeAltPart, joinSchemeAlt, urlLinkClass } from "../lib/links";
+import { urlPattern, schemeAltPart, joinSchemeAlt, urlLinkClass, WV_LINK_SCAN_MAX, WV_NOTE_SCAN_MAX } from "../lib/links";
+import { wvTrimTrailing } from "../lib/text";
 import { URL_SCHEMES } from "./url";
 import { wvTimeout, wvClearTimeout } from "../lib/timers";
+import { wvPluginApiBatch } from "../lib/plugin-api-batch";
 import { wvListen } from "../lib/listen";
-import { wvLinkGlyphUri, wvLinkGlyphEl, wvRefMarkGlyphEl, WvRefMark } from "../lib/link-glyph";
+import { wvLinkGlyphUri, wvLinkGlyphEl, wvLinkGlyphBody, wvRefMarkGlyphEl, WvRefMark, WV_LINK_VIEWBOX } from "../lib/link-glyph";
 import { wvSvgEl } from "../lib/svg";
 import { wvStageNativeUndo } from "./undo";
-import { BTN_CLASS, BTN_SIDEBAR_CLASS, WV_GUIDE_COLOR } from "./constants";
+import { BTN_CLASS, BTN_SIDEBAR_CLASS, WV_GUIDE_COLOR, WV_AMBER_LIGHT, WV_AMBER_DARK, wvAmberHalfIconUri } from "./constants";
 import { wvL10n, wvStr, wvAttr, wvDataLabel, wvZoteroLabel, wvZoteroText } from "../lib/l10n";
+import type { WvOpenWhere } from "../lib/keys";
 
 declare const Zotero: any;
 
 export const WV_BL_PANE_ID = "weavero-backlinks";
+/** Weavero's item-pane sections in their default order, by paneID (refs.ts
+ *  SEC_PANE_ID, cited-by.ts SEC_PANE_ID, links.ts WV_LK_PANE_ID, this file's):
+ *  References above the link sections (MJT 2026-11-20), Cited by right after
+ *  References. backlinks.ts _wvSidenavPlaceOurs. */
+export const WV_SIDENAV_ORDER = ["weavero-references", "weavero-citedby", "weavero-links", "weavero-backlinks"];
+/** A Weavero section placed beside one of ZOTERO's, by paneID, not after Related
+ *  with the others: the Graphical Abstract just ABOVE the Abstract it is taken from
+ *  (feeds-graphical.ts; MJT 2026-11-22, "Put the graphical abstract just above the
+ *  abstract" -- an exception to his 2026-11-19 "After Zotero's own sections").
+ *  Only its first placement; the user's own order wins after that.
+ *  backlinks.ts _wvSidenavPlaceOurs. */
+export const WV_SIDENAV_TIE: Record<string, { anchor: string; before?: boolean }> = { "weavero-graphical-abstract": { anchor: "abstract", before: true } };
 export const WV_BL_COLUMN_KEY = "weaveroBacklinks";
 /** The Links column (slice 2, 2026-10-27): the index read the other way. */
 export const WV_LK_COLUMN_KEY = "weaveroLinks";
@@ -91,19 +110,26 @@ const blHoverMouse = new WeakSet<any>();
 export const WV_BL_ICON_CONTEXT = wvLinkGlyphUri("context-fill", 16, true);
 const BL_ICON_16_LIGHT = wvLinkGlyphUri("#5a5a5a", 16, true);
 const BL_ICON_16_DARK = wvLinkGlyphUri("#c8c8c8", 16, true);
-const BL_ICON_20_LIGHT = wvLinkGlyphUri("#5a5a5a", 20, true);
-const BL_ICON_20_DARK = wvLinkGlyphUri("#c8c8c8", 20, true);
+/** The side navigation's icon: Weavero's amber lower half among Zotero's own icons (g5cf.5,
+ *  MJT 2026-12-10; design skill §2.6); the section's header keeps the one-colour glyph. */
+const BL_SIDE_LIGHT = wvAmberHalfIconUri(20, WV_LINK_VIEWBOX, (p) => wvLinkGlyphBody(p, true), "#5a5a5a", WV_AMBER_LIGHT);
+const BL_SIDE_DARK = wvAmberHalfIconUri(20, WV_LINK_VIEWBOX, (p) => wvLinkGlyphBody(p, true), "#c8c8c8", WV_AMBER_DARK);
 /** An annotation's two reference buttons (reader card, PDF popup, item-pane
  *  card, items-list row): what it links, what links it. */
 export type WvRefKind = "links" | "backlinks";
 /** "1 Item Link" / "3 Item Links" / "1 Backlink" / "3 Backlinks" ("Item
  *  Links" since 2026-10-30, the section's and column's name). */
 export function wvRefTitle(n: number, kind: WvRefKind): string {
-    return n + (kind === "links" ? (n === 1 ? " Item Link" : " Item Links") : (n === 1 ? " Backlink" : " Backlinks"));
+    return wvStr("weavero-bl-ref-title", { kind, count: n });
 }
 
-/** The hover card's last line, shared by every row kind. */
-export const WV_BL_CARD_FOOT = "Click to open · Shift+click: new window · Right-click for more";
+/** The hover card's last line, shared by every row kind: the gestures of a row
+ *  (open-where.ts; weavero.ftl). */
+export function wvBlCardFoot(): string {
+    let mac = false;
+    try { mac = !!Zotero.isMac; } catch (e) {}
+    return wvStr("weavero-open-card-foot", { platform: mac ? "mac" : "other" }, null);
+}
 
 /** An item-pane section registered through ItemPaneManager by the
  *  descriptor-driven helpers of this module (Backlinks here, Links in
@@ -122,13 +148,18 @@ export interface WvSectionDesc {
     bodyXHTML: string;
     hooks: { init: string; destroy: string; itemChange: string; render: string; asyncRender: string };
     enabled: (plugin: any) => boolean;
+    /** Buttons in the section's header, Zotero's own slot (ItemPaneManager
+     *  `sectionButtons`, itemPaneCustomSection.js registerSectionButton: where
+     *  Tags and Related put "+"); `onClick` a method name on the live instance
+     *  (list-filter.ts's magnifier, M4). */
+    buttons?: Array<{ type: string; icon: string; darkIcon?: string; l10nID: string; onClick: string }>;
 }
 
 const BL_SECTION: WvSectionDesc = {
     paneID: WV_BL_PANE_ID,
     inst: "_wvBlPaneKey", glob: "_wvBlPaneKey", at: "_wvBlUnregisteredAt", timer: "_wvBlRegisterTimer",
     header: { l10nID: "weavero-backlinks-header", icon: BL_ICON_16_LIGHT, darkIcon: BL_ICON_16_DARK },
-    sidenav: { l10nID: "weavero-backlinks-sidenav", icon: BL_ICON_20_LIGHT, darkIcon: BL_ICON_20_DARK },
+    sidenav: { l10nID: "weavero-backlinks-sidenav", icon: BL_SIDE_LIGHT, darkIcon: BL_SIDE_DARK },
     bodyXHTML: '<html:div class="wv-bl-body"></html:div>',
     hooks: { init: "_wvBlHookInit", destroy: "_wvBlHookDestroy", itemChange: "_wvBlHookItemChange", render: "_wvBlHookRender", asyncRender: "_wvBlHookAsyncRender" },
     enabled: (p) => { try { return !!p._getEnableBacklinks(); } catch (e) { return false; } },
@@ -321,6 +352,10 @@ const BL_CSS = [
     "#" + BL_CARD_ID + " .wv-bl-card-node-author.wv-non-authoritative { opacity: 0.4; }",
     "#" + BL_CARD_ID + " .wv-bl-card-node-authored > .wv-bl-card-node-body { flex: 1 1 auto; }",
     "#" + BL_CARD_ID + " .wv-bl-card-node[data-kind='paper'] .wv-bl-card-node-main { font-weight: 600; }",
+    // A collection link's card (links.ts _wvLkCollCardShow): the collection
+    // itself in bold under its library and parents, as a paper heads an
+    // item's lineage.
+    "#" + BL_CARD_ID + " .wv-bl-card-node[data-wv-leaf] .wv-bl-card-node-main { font-weight: 600; }",
     "#" + BL_CARD_ID + " .wv-bl-card-node-sub { color: var(--fill-secondary, #6b6b6b); font-size: 0.92em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }",
     "#" + BL_CARD_ID + " .wv-bl-card-ref { margin-top: 6px; padding-top: 5px; border-top: 1px solid var(--fill-quinary, rgba(128,128,128,0.3)); }",
     "#" + BL_CARD_ID + " .wv-bl-card-ref-label { display: flex; align-items: center; gap: 4px; color: var(--fill-secondary, #6b6b6b); font-size: 0.92em; }",
@@ -376,8 +411,10 @@ export interface WvBacklinkSource {
     kind: "annotation" | "itemNote" | "standaloneNote";
     /** What carries it (MJT 2026-10-26: Zotero's own references count too,
      *  well identified): a zotero:// `link`; a Zotero `citation` in a note
-     *  (`span.citation[data-citation]`); an annotation `quote`d in a note
-     *  (`[data-annotation]`, "Add Note from Annotations" or a drag). */
+     *  (`span.citation[data-citation]` in the stored HTML); an annotation
+     *  `quote`d in a note (`[data-annotation]` there: a highlight, an
+     *  underline or an image; "Add Note from Annotations" or a drag). An
+     *  open editor keeps the attribute on an underline only (wvBlModelRefs). */
     ref: "link" | "citation" | "quote";
     /** The link as written; for a citation the cited item's URI, for a
      *  quote "annotation:<key>" -- what finds it again in the note. */
@@ -473,7 +510,7 @@ export interface WvExtLink { url: string; at: number; len: number }
  *  tooltip naming the item both ends are in. */
 export function wvBlInternalMark(doc: any, owner: string): any {
     const el = wvHtmlEl(doc, "span", "wv-bl-internal");
-    el.title = "Internal link: both ends are in “" + owner + "”";
+    el.title = wvStr("weavero-bl-internal-tip", { title: owner });
     el.appendChild(wvLinkGlyphEl(doc, { backlink: "loop" }));
     return el;
 }
@@ -484,7 +521,7 @@ function blBrokenKey(o: WvLkOut): string | null {
     return (o.lib != null ? String(o.lib) : "g" + o.group) + "/" + o.key;
 }
 /** The key an item URI ends with, and the group it names (if any). */
-function blUriKey(uri: string): string { return String(uri || "").replace(/\/+$/, "").split("/").pop() || ""; }
+function blUriKey(uri: string): string { return wvTrimTrailing(String(uri || ""), "/").split("/").pop() || ""; }
 function blUriGroup(uri: string): number | null { const m = /\/groups\/(\d+)\//.exec(String(uri || "")); return m ? Number(m[1]) : null; }
 
 /** One parsed link: the library token, the item keys (or legacy ids) it
@@ -502,7 +539,47 @@ function unescapeEntities(s: string): string {
 }
 /** HTML (a note body) to the text the reader sees. */
 function htmlToText(s: string): string {
-    return unescapeEntities(s.replace(/<br\s*\/?>/gi, " ").replace(/<\/(p|div|li|h\d|blockquote|tr)>/gi, " ").replace(/<[^>]+>/g, "")).replace(/\s+/g, " ");
+    return unescapeEntities(stripTags(s.replace(/<br\s*\/?>/gi, " ").replace(/<\/(p|div|li|h\d|blockquote|tr)>/gi, " "))).replace(/\s+/g, " ");
+}
+
+/** `s` with its tags removed, as `s.replace(/<[^>]+>/g, "")` -- in one pass:
+ *  that pattern retries the rest of the text at each `<` with no `>` after
+ *  it, quadratic on crafted HTML. */
+function stripTags(s: string): string {
+    let out = "", at = 0;
+    for (;;) {
+        const lt = s.indexOf("<", at);
+        if (lt < 0) break;
+        const gt = s.indexOf(">", lt + 1);
+        if (gt < 0) break;
+        if (gt === lt + 1) { out += s.slice(at, lt + 1); at = lt + 1; continue; }
+        out += s.slice(at, lt);
+        at = gt + 1;
+    }
+    return out + s.slice(at);
+}
+
+const isWordCode = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+
+/** The label of every `<a …>label</a>` in a note's HTML, as [start, end) --
+ *  what `/<a\b[^>]*>([\s\S]*?)<\/a>/gi` finds, in one pass: that pattern
+ *  scanned the rest of the note from every anchor left open (quadratic). */
+function anchorLabelRanges(text: string): Array<[number, number]> {
+    const out: Array<[number, number]> = [];
+    const lower = text.toLowerCase();
+    let i = 0;
+    for (;;) {
+        i = lower.indexOf("<a", i);
+        if (i < 0) break;
+        if (isWordCode(lower.charCodeAt(i + 2))) { i += 2; continue; }
+        const gt = lower.indexOf(">", i + 2);
+        if (gt < 0) break;
+        const close = lower.indexOf("</a>", gt + 1);
+        if (close < 0) break;
+        out.push([gt + 1, close]);
+        i = close + 4;
+    }
+    return out;
 }
 
 /** The link forms the index understands (the ones Weavero emits and
@@ -517,7 +594,7 @@ function htmlToText(s: string): string {
  *  Collection and search links name no item: null. */
 export function wvBlParseLink(raw: string): WvBlLink | null {
     try {
-        const url = unescapeEntities(String(raw || "")).replace(/[.,;:)\]]+$/, "");
+        const url = wvTrimTrailing(unescapeEntities(String(raw || "")), ".,;:)]");
         const m = /^zotero:\/\/(select|open|open-pdf|note)\/([^?#]*)(?:\?([^#]*))?/.exec(url);
         if (!m) return null;
         const host = m[1];
@@ -585,6 +662,52 @@ export interface WvBlRef {
     annotationKey?: string;
 }
 
+/** The `<span …>`, `</span …>` and `<img …>` tags of a note's lowercased
+ *  HTML, in order: each from its `<` to the first `>` after it (the extent
+ *  `/<\/?span\b[^>]*>/` gives), the scan going on after it. */
+function blTags(lower: string): Array<{ at: number; end: number; name: string; close: boolean }> {
+    const out: Array<{ at: number; end: number; name: string; close: boolean }> = [];
+    let i = 0;
+    for (;;) {
+        const lt = lower.indexOf("<", i);
+        if (lt < 0) break;
+        let j = lt + 1, close = false;
+        if (lower.charCodeAt(j) === 47) { close = true; j++; }
+        const name = lower.startsWith("span", j) && !isWordCode(lower.charCodeAt(j + 4)) ? "span"
+            : !close && lower.startsWith("img", j) && !isWordCode(lower.charCodeAt(j + 3)) ? "img" : "";
+        if (!name) { i = lt + 1; continue; }
+        const gt = lower.indexOf(">", j + name.length);
+        if (gt < 0) break;
+        out.push({ at: lt, end: gt + 1, name, close });
+        i = gt + 1;
+    }
+    return out;
+}
+
+/** The first `data-citation="…"` / `data-annotation="…"` in html[from, to)
+ *  (`lower` is html lowercased), as `/\bdata-(citation|annotation)\s*=\s*"([^"]*)"/i`
+ *  finds it, in one pass. */
+function blDataAttr(html: string, lower: string, from: number, to: number): { kind: string; value: string } | null {
+    let i = from;
+    for (;;) {
+        const d = lower.indexOf("data-", i);
+        if (d < 0 || d >= to) return null;
+        i = d + 5;
+        if (d > 0 && isWordCode(lower.charCodeAt(d - 1))) continue;
+        const kind = lower.startsWith("citation", d + 5) ? "citation" : lower.startsWith("annotation", d + 5) ? "annotation" : "";
+        if (!kind) continue;
+        let p = d + 5 + kind.length;
+        while (p < to && /\s/.test(html[p])) p++;
+        if (html[p] !== "=") continue;
+        p++;
+        while (p < to && /\s/.test(html[p])) p++;
+        if (html[p] !== "\"") continue;
+        const q = html.indexOf("\"", p + 1);
+        if (q < 0 || q >= to) return null;
+        return { kind, value: html.slice(p + 1, q) };
+    }
+}
+
 function wvBlDecodeAttr(v: string): any {
     try { return JSON.parse(decodeURIComponent(unescapeEntities(v))); } catch (e) { return null; }
 }
@@ -597,25 +720,39 @@ function wvBlDecodeAttr(v: string): any {
 export function wvBlExtractRefs(html: string): WvBlRef[] {
     const out: WvBlRef[] = [];
     if (!html || (html.indexOf("data-citation") < 0 && html.indexOf("data-annotation") < 0)) return out;
-    const open = /<(span|img)\b[^>]*?\bdata-(citation|annotation)\s*=\s*"([^"]*)"[^>]*>/gi;
-    let m: RegExpExecArray | null;
-    while ((m = open.exec(html)) !== null) {
-        const tag = m[1].toLowerCase();
-        const data = wvBlDecodeAttr(m[3]);
+    html = blScanned(html, true);
+    // The tags are listed in one pass and each span's close found by
+    // matching (blTags): a pattern that retried the rest of the note at every
+    // tag left open, and a depth count re-run to the end for every unclosed
+    // span, were quadratic on crafted HTML.
+    const lower = html.toLowerCase();
+    const tags = blTags(lower);
+    const closeOf = new Map<number, number>();
+    const stack: number[] = [];
+    tags.forEach((t, k) => {
+        if (t.name !== "span") return;
+        if (!t.close) stack.push(k);
+        else if (stack.length) closeOf.set(stack.pop()!, k);
+    });
+    let from = 0;
+    for (let k = 0; k < tags.length; k++) {
+        const tg = tags[k];
+        if (tg.close || tg.at < from) continue;
+        const a = blDataAttr(html, lower, tg.at, tg.end - 1);
+        if (!a) continue;
+        const tag = tg.name;
+        const data = wvBlDecodeAttr(a.value);
         if (!data) continue;
-        let end = open.lastIndex;
+        let end = tg.end;
         let inner = "";
         if (tag === "span") {
-            const re = /<\/?span\b[^>]*>/gi;
-            re.lastIndex = open.lastIndex;
-            let depth = 1, t: RegExpExecArray | null;
-            while (depth > 0 && (t = re.exec(html)) !== null) {
-                depth += t[0][1] === "/" ? -1 : 1;
-                if (depth === 0) { inner = html.slice(open.lastIndex, t.index); end = re.lastIndex; }
-            }
-            if (depth !== 0) continue;
-            open.lastIndex = end;
+            const c = closeOf.get(k);
+            if (c === undefined) continue;
+            inner = html.slice(tg.end, tags[c].at);
+            end = tags[c].end;
+            from = end;
         }
+        const m = { index: tg.at, 2: a.kind };
         const label = tag === "img" ? "[image]" : htmlToText(inner).trim();
         if (m[2].toLowerCase() === "citation") {
             const cites = (Array.isArray(data.citationItems) ? data.citationItems : [])
@@ -673,6 +810,14 @@ function blNoteText(stored: string): string {
     return m && /<\/div>$/.test(stored) ? stored.slice(m[0].length, stored.length - 6) : stored;
 }
 
+/** What of a source the index scans: a note up to WV_NOTE_SCAN_MAX
+ *  characters, an annotation comment up to WV_LINK_SCAN_MAX (what the
+ *  comment renderers draw links in). */
+function blScanned(text: string, html: boolean): string {
+    const max = html ? WV_NOTE_SCAN_MAX : WV_LINK_SCAN_MAX;
+    return text.length > max ? text.slice(0, max) : text;
+}
+
 /** Every zotero:// link in `text` as written, with its position: each one
  *  its own, the same address written twice included (MJT 2026-10-28, "Do
  *  one row per written link"; until then a repeat was dropped). In a note
@@ -681,15 +826,8 @@ function blNoteText(stored: string): string {
 export function wvBlExtractLinks(text: string, html = false): { url: string; at: number }[] {
     const out: { url: string; at: number }[] = [];
     if (!text || text.indexOf("zotero://") < 0) return out;
-    const labels: Array<[number, number]> = [];
-    if (html) {
-        const ra = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
-        let a: RegExpExecArray | null;
-        while ((a = ra.exec(text)) !== null) {
-            const s = a.index + a[0].length - a[1].length - 4;
-            labels.push([s, s + a[1].length]);
-        }
-    }
+    text = blScanned(text, html);
+    const labels: Array<[number, number]> = html ? anchorLabelRanges(text) : [];
     const re = new RegExp(urlPattern(schemeAltPart("zotero", "://")), "g");
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
@@ -714,20 +852,13 @@ const BL_EXT_ALT = joinSchemeAlt(["https?:\\/\\/", "\\bwww\\."].concat(URL_SCHEM
 export function wvBlExtractExternal(text: string, html = false): { url: string; at: number }[] {
     const out: { url: string; at: number }[] = [];
     if (!text) return out;
-    const labels: Array<[number, number]> = [];
-    if (html) {
-        const ra = /<a\b[^>]*>([\s\S]*?)<\/a>/gi;
-        let a: RegExpExecArray | null;
-        while ((a = ra.exec(text)) !== null) {
-            const s = a.index + a[0].length - a[1].length - 4;
-            labels.push([s, s + a[1].length]);
-        }
-    }
+    text = blScanned(text, html);
+    const labels: Array<[number, number]> = html ? anchorLabelRanges(text) : [];
     const re = new RegExp(urlPattern(BL_EXT_ALT), "g");
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
         if (m.index === re.lastIndex) re.lastIndex++;
-        const url = m[0].replace(/[.,;:!?]+$/, ""), at = m.index;
+        const url = wvTrimTrailing(m[0], ".,;:!?"), at = m.index;
         if (!url || labels.some(([s, e]) => at >= s && at < e)) continue;
         out.push({ url, at });
     }
@@ -751,9 +882,7 @@ function textSegs(s: string): WvBlSeg[] {
     const re = new RegExp(BARE_URL.source, "gi");
     let last = 0, m: RegExpExecArray | null;
     while ((m = re.exec(s)) !== null) {
-        let url = m[0];
-        const trail = /[.,;:!?)]+$/.exec(url);
-        if (trail) url = url.slice(0, url.length - trail[0].length);
+        const url = wvTrimTrailing(m[0], ".,;:!?)");
         if (!url) continue;
         if (m.index > last) out.push({ t: s.slice(last, m.index) });
         out.push({ t: url, href: url });
@@ -942,16 +1071,277 @@ export function wvBlExcerpt(text: string, at: number, len: number, html: boolean
     return { before: segsText(before).trim(), after: segsText(after).trim(), segs };
 }
 
-/** The DOM range of a link inside a note editor's content: the anchor whose
- *  href is `url`, else `url` written as text. A citation is the
- *  `[data-citation]` citing `url` (the item URI); a quote the
- *  `[data-annotation]` whose annotation key `url` names ("annotation:KEY"):
- *  the editor keeps both attributes in its DOM (note-editor schema/nodes.js
- *  toDOM). */
-/** The `nth` reference (0 = the first) of the note editor's text with this
- *  `ref` and `url`, in the note's order -- the order the index numbered them
- *  in (`nth`): an anchor by its href, an address typed outside any anchor;
- *  the first when the note now has fewer. */
+// ---- a quote or a citation in an OPEN note editor: by its identity ------
+// Zotero's note editor DRAWS a highlight, a citation and an image through
+// node views that set a class alone (note-editor node-views/highlight.js,
+// citation.js, image.js: div.regular-image > ... > div.image.annotation);
+// only an underline, which has no node view, keeps its `data-annotation`.
+// The attributes are the STORED form (schema/nodes.js toDOM), the one the
+// index reads. Matching the live DOM by attribute found nothing (GitHub #80:
+// a Backlinks row opened the note at the top), and matching it by position
+// among the nodes a selector finds shifted one row per image annotation
+// before a quote (GitHub #79: the hover card showed the annotation five
+// entries earlier). A reference in an open editor is found in the editor's
+// ProseMirror MODEL by what it is, then mapped to its DOM (`nodeDOM`).
+// Read from chrome through the waived view with plain index loops: no chrome
+// callback is handed to content (`descendants`, `Array.some`), no page
+// script is needed (note-editor-inject.ts exists only with the notes
+// linkify pref on, and a new export there reconfigures every open editor at
+// the update). 2026-12-11.
+
+/** What Weavero reads of the note editor's ProseMirror objects (content-side,
+ *  read through the waived view). */
+interface WvPmNode {
+    childCount: number;
+    child(i: number): WvPmNode;
+    type?: { name?: string };
+    attrs?: {
+        annotation?: { attachmentURI?: string; uri?: string; annotationKey?: string } | null;
+        citation?: { citationItems?: ArrayLike<{ uris?: ArrayLike<string> } | null> } | null;
+    };
+    isText?: boolean;
+    isLeaf?: boolean;
+    text?: string;
+    nodeSize: number;
+}
+export interface WvPmView {
+    dom: Element;
+    state: { doc: WvPmNode };
+    nodeDOM(pos: number): Node | null;
+}
+interface WvPmEditorWin {
+    _currentEditorInstance?: { instanceID?: string; _editorCore?: { view?: WvPmView } } | null;
+}
+const blUnwaive = <T>(x: T): T => (Components as unknown as { utils: { unwaiveXrays<U>(y: U): U } }).utils.unwaiveXrays(x);
+
+/** One quote or citation node of an open note's model, in document order. */
+export interface WvBlModelRef {
+    kind: "quote" | "citation";
+    /** The node's type: highlight, underline_annotation, image, citation. */
+    type: string;
+    pos: number;
+    /** A quote's "annotation:<key>", as the index writes it; a citation's
+     *  first cited URI. */
+    url: string;
+    /** A citation's cited URIs (each item's first, as the index reads them). */
+    uris: string[];
+    /** A quote's rank among the quotes with the same `url` (the index's `nth`
+     *  rule, backlinks.ts _wvBlIndexText); -1 for a citation. */
+    nth: number;
+    /** A citation with only spaces between it and the quote before it: that
+     *  quote's index in the list (-1 otherwise). Whether the index JOINED the
+     *  two is its quote row's `joined` (the index alone knows the papers). */
+    after: number;
+}
+
+/** The ProseMirror view of the note editor in `iwin`, when it is up and in
+ *  the page -- and, given an instance id, that instance's (a note loaded
+ *  into the same iframe has a new instance and a new view). */
+export function wvBlEditorView(iwin: Window | null | undefined, instanceID?: string | null): WvPmView | null {
+    try {
+        const w = iwin && (iwin as unknown as { wrappedJSObject?: WvPmEditorWin }).wrappedJSObject;
+        const ci = w && w._currentEditorInstance;
+        const view = ci && ci._editorCore && ci._editorCore.view;
+        if (!view || !view.dom || !view.dom.isConnected) return null;
+        if (instanceID && String(ci.instanceID || "") !== String(instanceID)) return null;
+        return view;
+    } catch (e) { return null; }
+}
+
+const BL_QUOTE_NODES = ["highlight", "underline_annotation", "image"];
+
+/** Every quote and citation node of `view`'s document, in order, numbered as
+ *  the index numbers them: a quote counts when its annotation names its file
+ *  (`attachmentURI`, or `uri` before note schema v4 -- the index skips the
+ *  others, wvBlExtractRefs), ranked among the quotes of the same key. */
+export function wvBlModelRefs(view: WvPmView): WvBlModelRef[] {
+    const out: WvBlModelRef[] = [];
+    const counts = new Map<string, number>();
+    const walk = (parent: WvPmNode, start: number) => {
+        let pos = start;
+        let lastQuote = -1;
+        const n = Number(parent.childCount) || 0;
+        for (let i = 0; i < n; i++) {
+            const c = parent.child(i);
+            const type = String((c.type && c.type.name) || "");
+            if (BL_QUOTE_NODES.indexOf(type) >= 0) {
+                const a = c.attrs && c.attrs.annotation;
+                if (a && (a.attachmentURI || a.uri)) {
+                    const url = "annotation:" + String(a.annotationKey || "");
+                    const k = counts.get(url) || 0;
+                    counts.set(url, k + 1);
+                    out.push({ kind: "quote", type, pos, url, uris: [], nth: k, after: -1 });
+                    lastQuote = out.length - 1;
+                }
+                else lastQuote = -1;
+            }
+            else if (type === "citation") {
+                const cit = c.attrs && c.attrs.citation;
+                const items = cit && cit.citationItems;
+                const uris: string[] = [];
+                const m = items ? Number(items.length) || 0 : 0;
+                for (let j = 0; j < m; j++) {
+                    const it = items[j];
+                    const u = it && it.uris && it.uris.length ? String(it.uris[0] || "") : "";
+                    if (u) uris.push(u);
+                }
+                out.push({ kind: "citation", type, pos, url: uris[0] || "", uris, nth: -1, after: lastQuote });
+                lastQuote = -1;
+            }
+            // Spaces keep a quote's citation joined to it (the index's rule:
+            // only spaces between the two in the stored HTML).
+            else if (!(c.isText && !/\S/.test(String(c.text || "")))) lastQuote = -1;
+            if (!c.isLeaf && Number(c.childCount) > 0) walk(c, pos + 1);
+            pos += Number(c.nodeSize) || 0;
+        }
+    };
+    try { walk(view.state.doc, 0); } catch (e) { Zotero.debug("[Weavero] note model walk err: " + ((e as Error) && (e as Error).message)); }
+    return out;
+}
+
+/** A model ref's element in the editor (the node view's outer element:
+ *  span.highlight, span.underline, span.citation, div.regular-image), as a
+ *  chrome-side node. */
+export function wvBlModelDOM(view: WvPmView, ref: WvBlModelRef): Element | null {
+    try {
+        const d = view.nodeDOM(ref.pos);
+        return d && d.nodeType === 1 ? blUnwaive(d as Element) : null;
+    } catch (e) { return null; }
+}
+
+/** `node`'s quote or citation in the model of the note editor drawing it:
+ *  the refs in order and the index of the one whose element `node` is (or
+ *  lies in), -1 when it is none of them; null when no editor view holds
+ *  `node` (stored-form HTML: a comment's preview, a tree cell). */
+export function wvBlModelRefAt(node: Element | null): { refs: WvBlModelRef[]; i: number } | null {
+    try {
+        const doc = node && node.ownerDocument;
+        const view = wvBlEditorView(doc && doc.defaultView);
+        if (!node || !view) return null;
+        const root = blUnwaive(view.dom);
+        if (!root || !root.contains(node)) return null;
+        const refs = wvBlModelRefs(view);
+        let inside = -1;
+        for (let i = 0; i < refs.length; i++) {
+            const el = wvBlModelDOM(view, refs[i]);
+            if (!el) continue;
+            // The same element: each contains the other, whatever wrapper
+            // each side holds.
+            if (el.contains(node) && node.contains(el)) return { refs, i };
+            if (inside < 0 && el.contains(node)) inside = i;
+        }
+        return { refs, i: inside };
+    } catch (e) { return null; }
+}
+
+/** The index row of the quote `refs[i]` (a citation: the row of the quote it
+ *  is joined to, when the index joined them), by key and rank; another
+ *  occurrence of the same annotation when the ranks differ (a note edited
+ *  since the index read it): the same target, never a neighbour's. */
+function blQuoteRowOf<R extends { entry: WvBacklinkSource }>(rows: R[], refs: WvBlModelRef[], i: number): R | null {
+    const r = refs[i];
+    if (!r) return null;
+    if (r.kind === "citation") {
+        const q = r.after >= 0 ? refs[r.after] : null;
+        const row = q ? blQuoteRowOf(rows, refs, r.after) : null;
+        return row && row.entry.joined ? row : null;
+    }
+    const hits = rows.filter((x) => x.entry.ref === "quote" && x.entry.url === r.url);
+    return hits.find((x) => x.entry.nth === r.nth) || hits[0] || null;
+}
+
+/** Whether the citation `refs[i]` is read by the index as part of the quote
+ *  before it (no citation row of its own). */
+function blJoinedCitation<R extends { entry: WvBacklinkSource }>(rows: R[], refs: WvBlModelRef[], i: number): boolean {
+    const r = refs[i];
+    return !!(r && r.kind === "citation" && r.after >= 0 && blQuoteRowOf(rows, refs, i));
+}
+
+/** The citation `refs[i]`'s rank among the note's citations of `uri` the
+ *  index lists on their own (joined ones left out, as the index does). */
+function blCitationNth<R extends { entry: WvBacklinkSource }>(rows: R[], refs: WvBlModelRef[], i: number, uri: string): number {
+    let k = 0;
+    for (let j = 0; j < i; j++) {
+        if (refs[j].kind === "citation" && refs[j].uris.indexOf(uri) >= 0 && !blJoinedCitation(rows, refs, j)) k++;
+    }
+    return k;
+}
+
+/** The index row behind the model ref `refs[i]`: a quote's by key and rank;
+ *  a citation joined to its quote, the quote's (one reference); another
+ *  citation, the row of its first cited item that has one. Null when the
+ *  index has none (a reference typed since it read the note). */
+export function wvBlRowOfModelRef<R extends { entry: WvBacklinkSource }>(rows: R[], refs: WvBlModelRef[], i: number): R | null {
+    const r = refs[i];
+    if (!r) return null;
+    if (r.kind === "quote") return blQuoteRowOf(rows, refs, i);
+    const joined = blQuoteRowOf(rows, refs, i);
+    if (joined) return joined;
+    for (const u of r.uris) {
+        const hits = rows.filter((x) => x.entry.ref === "citation" && x.entry.url === u);
+        if (!hits.length) continue;
+        const nth = blCitationNth(rows, refs, i, u);
+        return hits.find((x) => x.entry.nth === nth) || hits[0];
+    }
+    return null;
+}
+
+/** The model ref `refs[i]` an index entry names: a quote by key and rank, a
+ *  citation by URI and rank among the citations the index lists on their
+ *  own; -1 when the note has none now. */
+function blModelRefIndex<R extends { entry: WvBacklinkSource }>(rows: R[], refs: WvBlModelRef[], ref: WvBacklinkSource["ref"], url: string, nth: number): number {
+    let first = -1;
+    if (ref === "quote") {
+        for (let i = 0; i < refs.length; i++) {
+            if (refs[i].kind !== "quote" || refs[i].url !== url) continue;
+            if (refs[i].nth === nth) return i;
+            if (first < 0) first = i;
+        }
+        return first;
+    }
+    let k = 0;
+    for (let i = 0; i < refs.length; i++) {
+        if (refs[i].kind !== "citation" || refs[i].uris.indexOf(url) < 0 || blJoinedCitation(rows, refs, i)) continue;
+        if (k === nth) return i;
+        if (first < 0) first = i;
+        k++;
+    }
+    return first;
+}
+
+/** The range of the `nth` quote or citation with this `url` in an open
+ *  editor's model (the joined citation after a quote too), or null when the
+ *  view has none. `rows`: the note's index rows, which say which citations
+ *  the index joined to their quote. */
+function wvBlFindInModel<R extends { entry: WvBacklinkSource }>(view: WvPmView, rows: R[], url: string, ref: WvBacklinkSource["ref"], nth: number, joined: boolean): Range | null {
+    const refs = wvBlModelRefs(view);
+    const i = blModelRefIndex(rows, refs, ref, url, nth);
+    if (i < 0) return null;
+    const el = wvBlModelDOM(view, refs[i]);
+    if (!el || !el.ownerDocument) return null;
+    const r = el.ownerDocument.createRange();
+    // A highlight's or an underline's text; a citation (an atom) or an image
+    // as a whole.
+    if (refs[i].type === "highlight" || refs[i].type === "underline_annotation") r.selectNodeContents(el); else r.selectNode(el);
+    // A quote read with its citation (`joined`): the citation after it too.
+    const nx = refs[i + 1];
+    if (joined && nx && nx.kind === "citation" && nx.after === i) {
+        const ce = wvBlModelDOM(view, nx);
+        if (ce) r.setEndAfter(ce);
+    }
+    return r;
+}
+
+/** The DOM range of a reference inside a note's content, by its attributes:
+ *  a link is the anchor whose href is `url`, else `url` written as text; a
+ *  citation the `[data-citation]` citing `url` (the item URI); a quote the
+ *  `[data-annotation]` whose annotation key `url` names ("annotation:KEY").
+ *  Those attributes are the STORED form: in an open editor only an
+ *  underline keeps one, so a quote or a citation there is found in the model
+ *  first (wvBlFindInModel); this is its fallback. The `nth` reference
+ *  (0 = the first) with this `ref` and `url`, in the note's order -- the
+ *  order the index numbered them in (`nth`): an anchor by its href, an
+ *  address typed outside any anchor; the first when the note now has fewer. */
 function wvBlFindInNote(root: any, url: string, ref: WvBacklinkSource["ref"] = "link", nth = 0, joined = false): any {
     const doc = root.ownerDocument;
     const found: any[] = [];
@@ -1000,29 +1390,111 @@ function wvBlFindInNote(root: any, url: string, ref: WvBacklinkSource["ref"] = "
 }
 
 /** A highlighter-yellow flash over `range` (Zotero's yellow annotation
- *  colour), fixed-positioned above the editor and repainted while the note
- *  scrolls, fading out after 1.6 s. */
-function wvBlFlash(iwin: any, range: any) {
+ *  colour), fixed-positioned above the editor, fading out after 1.6 s.
+ *  GitHub #89 (2026-12-16): the boxes follow the range on every animation
+ *  frame while the flash lives, not only on a scroll event -- the note's
+ *  layout can move the text with no scroll (an image sized when its data
+ *  arrives, a reflow), and the flash stayed where the text had been. And
+ *  the fade is on the LAYER: a repaint rebuilds the boxes, and boxes that
+ *  carried the fade themselves came back at full opacity mid-fade. A newer
+ *  reveal replaces a flash still on screen (its frame loop ends with it).
+ *  `hold`: the node the reveal scrolled to is kept where it is for the
+ *  flash's first 1.5 s, until the user scrolls, clicks or types, or the
+ *  note scrolls by any other means (the hold corrects only a layout shift,
+ *  never a scroll). A note opened by the click fills in its image
+ *  annotations' pictures after the reveal, and each image box changes height (measured 174 -> 155.5 px,
+ *  and 24 -> 155.5 px for an image stored without a size); Zotero 11's
+ *  Firefox keeps the scroll anchored through it, Zotero 10's did not, and
+ *  the note moved 92.5 px -- or the node out of view -- after the reveal
+ *  (runs hf136-89a/b, 2026-12-16). */
+function wvBlFlash(iwin: any, range: any, hold: Element | null = null, refind: (() => Range | null) | null = null) {
     const doc = iwin.document;
+    for (const old of Array.from<Element>(doc.querySelectorAll(".wv-bl-flash"))) old.remove();
     const layer = doc.createElement("div");
     layer.className = "wv-bl-flash";
     layer.setAttribute("aria-hidden", "true");
-    layer.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483000;";
+    layer.style.cssText = "position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483000;transition:opacity 0.6s;";
+    let drawn = "";
     const paint = () => {
+        // Reads first, then writes only when the geometry changed.
+        let rects = Array.from<DOMRect>(range.getClientRects());
+        // ProseMirror drew the range's text again (a plain-text address
+        // getting Weavero's linkify span after the note loaded): the range
+        // collapsed. Find the reference again; failing that, keep the boxes
+        // already drawn rather than none.
+        if (!rects.length && refind) {
+            let again: Range | null = null;
+            try { again = refind(); }
+            catch (e) {}
+            if (again) {
+                range = again;
+                rects = Array.from<DOMRect>(range.getClientRects());
+            }
+        }
+        if (!rects.length && drawn) return;
+        const boxes = rects.map((rc) => "left:" + (rc.left - 2) + "px;top:" + (rc.top - 1)
+            + "px;width:" + (rc.width + 4) + "px;height:" + (rc.height + 2) + "px;");
+        const key = boxes.join("|");
+        if (key === drawn) return;
+        drawn = key;
         while (layer.firstChild) layer.removeChild(layer.firstChild);
-        for (const rc of Array.from(range.getClientRects()) as any[]) {
+        for (const box of boxes) {
             const b = doc.createElement("div");
-            b.style.cssText = "position:fixed;left:" + (rc.left - 2) + "px;top:" + (rc.top - 1) + "px;width:" + (rc.width + 4)
-                + "px;height:" + (rc.height + 2) + "px;border-radius:3px;background:rgba(255,212,0,0.45);transition:opacity 0.6s;";
+            b.style.cssText = "position:fixed;" + box + "border-radius:3px;background:rgba(255,212,0,0.45);";
             layer.appendChild(b);
         }
     };
     paint();
     (doc.body || doc.documentElement).appendChild(layer);
-    const onScroll = () => { try { paint(); } catch (e) {} };
-    iwin.addEventListener("scroll", onScroll, true);
-    iwin.setTimeout(() => { for (const b of Array.from(layer.children) as any[]) b.style.opacity = "0"; }, 1600);
-    iwin.setTimeout(() => { try { iwin.removeEventListener("scroll", onScroll, true); layer.remove(); } catch (e) {} }, 2400);
+    const scroller: Element | null = hold && (hold.closest(".editor-core") || doc.scrollingElement);
+    const holdTop = hold ? hold.getBoundingClientRect().top : 0;
+    // The hold corrects a LAYOUT shift only: the node moved while scrollTop
+    // did not. `ownTop` is the scrollTop the reveal left, then the one read
+    // back after each correction of ours (a write may be rounded or clamped);
+    // any other value means someone else scrolled -- a scrollbar drag, an
+    // autoscroll, the keyboard, find, a script, or Zotero 11's own scroll
+    // anchoring -- and the hold lets go at once, correcting nothing (the
+    // Weavero master's decision, 2026-12-16 21:28: the hold must never fight
+    // a scroll).
+    let ownTop = scroller ? scroller.scrollTop : 0;
+    const t0 = Date.now();
+    let holding = !!(hold && scroller);
+    const INPUT = ["wheel", "mousedown", "keydown", "touchstart"];
+    const release = () => {
+        if (!holding) return;
+        holding = false;
+        for (const t of INPUT) { try { iwin.removeEventListener(t, release, true); } catch (e) {} }
+    };
+    if (holding) for (const t of INPUT) iwin.addEventListener(t, release, true);
+    const follow = () => {
+        // The loop ends with the layer: its removal at 2.4 s, a newer flash
+        // removing it, the note's document going away (no frame comes then).
+        // The time cap ends it even if the removal timer never ran.
+        if (!layer.isConnected || Date.now() - t0 > 3000) {
+            release();
+            try { layer.remove(); }
+            catch (e) {}
+            return;
+        }
+        try {
+            if (holding && hold && scroller) {
+                if (!hold.isConnected || Date.now() - t0 > 1500 || scroller.scrollTop !== ownTop) release();
+                else {
+                    const d = hold.getBoundingClientRect().top - holdTop;
+                    if (Math.abs(d) >= 1) {
+                        scroller.scrollTop += d;
+                        ownTop = scroller.scrollTop;
+                    }
+                }
+            }
+            paint();
+        }
+        catch (e) {}
+        try { iwin.requestAnimationFrame(follow); } catch (e) {}
+    };
+    iwin.requestAnimationFrame(follow);
+    iwin.setTimeout(() => { layer.style.opacity = "0"; }, 1600);
+    iwin.setTimeout(() => { try { layer.remove(); } catch (e) {} }, 2400);
 }
 
 /** An excerpt's runs into `parent`: text; links as the source shows them,
@@ -1059,11 +1531,13 @@ function blDrawSegs(doc: any, parent: any, segs: WvBlSeg[]) {
 /** Better Notes' position inside a note link -- `zotero://note/...?line=3`
  *  (its line index) or `?section=Name` -- worded as BN's own Outbound
  *  Links shows it ("Line 3", "#Name"; the section wins when both are set;
- *  BN fork, workspace/link.ts): "line 3", "#Name", or "". */
-function blNotePos(url: string): string {
+ *  BN fork, workspace/link.ts): which one, and its line or name; null for
+ *  none. The words are weavero.ftl's (`blNotePos`): the kind is what code
+ *  tests, never the shown text. */
+function blNotePosOf(url: string): { at: "section" | "line" | "heading"; value: string } | null {
     try {
         const m = /^zotero:\/\/note\/[^?#]*\?([^#]*)/.exec(unescapeEntities(String(url || "")));
-        if (!m) return "";
+        if (!m) return null;
         let line = "", section = "", heading = false;
         for (const kv of m[1].split("&")) {
             const i = kv.indexOf("=");
@@ -1073,18 +1547,26 @@ function blNotePos(url: string): string {
             else if (k === "line" && /^\d+$/.test(v)) line = v;
             else if (k === "wvheading" && v) heading = true;
         }
-        return section ? "#" + section : line ? "line " + line : heading ? "heading" : "";
+        return section ? { at: "section", value: section } : line ? { at: "line", value: line } : heading ? { at: "heading", value: "" } : null;
     }
-    catch (e) { return ""; }
+    catch (e) { return null; }
+}
+
+/** The same in words: "line 3", "#Name", "heading", or "". */
+function blNotePos(url: string): string {
+    const p = blNotePosOf(url);
+    return p ? wvStr("weavero-bl-note-pos", { at: p.at, value: p.value }) : "";
+}
+
+function blAttKindKey(att: any): "pdf" | "epub" | "snapshot" | "file" | "attachment" {
+    let t: any = "";
+    try { t = att.attachmentReaderType || ""; } catch (e) {}
+    if (t === "pdf" || t === "epub" || t === "snapshot") return t;
+    try { return att.isFileAttachment && att.isFileAttachment() ? "file" : "attachment"; } catch (e) { return "attachment"; }
 }
 
 function blAttKind(att: any): string {
-    let t: any = "";
-    try { t = att.attachmentReaderType || ""; } catch (e) {}
-    if (t === "pdf") return "PDF";
-    if (t === "epub") return "EPUB";
-    if (t === "snapshot") return "snapshot";
-    try { return att.isFileAttachment && att.isFileAttachment() ? "file" : "attachment"; } catch (e) { return "attachment"; }
+    return wvStr("weavero-bl-att-kind", { kind: blAttKindKey(att) });
 }
 
 /** Which file an annotation sits in, as " (Full Text PDF)", when its paper
@@ -1132,7 +1614,7 @@ function blLineage(item: any): any[] {
  *  annotation header puts before the page label. */
 function blReaderPage(): string {
     try { const s = (Zotero as any).ftl?.formatValueSync?.("reader-page"); if (s) return String(s); } catch (e) {}
-    return "Page";
+    return wvStr("weavero-bl-card-page");
 }
 
 /** Who wrote an annotation, as Zotero hands it to the reader
@@ -1361,7 +1843,8 @@ export interface WvBlRowOpts {
      *  mark's tooltip (`wvBlInternalMark`) -- a popup row's; the item pane's
      *  rows carry none since 2026-10-30. */
     internal?: string | null;
-    open: (newWindow: boolean) => any;
+    /** Open the row's reference `where` (open-where.ts), from `row`. */
+    open: (where: WvOpenWhere, row?: any) => any;
     menu: (ev: any) => void;
     card: (row: any) => void;
     onKey: (ev: any) => void;
@@ -2218,7 +2701,7 @@ class _BacklinksMixin {
             }
             if (!n) { if (btn) btn.remove(); return; }
             const doc = row.ownerDocument;
-            const title = n + (n === 1 ? " Backlink" : " Backlinks");
+            const title = wvRefTitle(n, "backlinks");
             if (!btn) {
                 this._wvBlEnsureStyle(doc);
                 btn = wvHtmlEl(doc, "div", "clicky-item keyboard-clickable wv-att-bl-btn");
@@ -2483,16 +2966,29 @@ class _BacklinksMixin {
             // OLD element (and its hooks) in every item pane, because the
             // removal notice arrives after the new registration. So the
             // registration waits for the notice to land first.
+            // The sections that wait go together: ONE timer for all of them,
+            // registered in one plugin-API batch -- one itempane refresh, not one
+            // per section (a reload re-registered six this way, each re-rendering
+            // every item pane; loadfx 2026-12-07, lib/plugin-api-batch.ts, guard
+            // test/zz-reload-refresh-storm.spec.js).
             if (g[desc.at] && Date.now() - g[desc.at] < 1500) {
-                if (!self[desc.timer]) {
-                    self[desc.timer] = wvTimeout(() => {
-                        self[desc.timer] = null;
-                        g[desc.at] = 0;
+                const q: WvSectionDesc[] = self._wvSecDeferQ || (self._wvSecDeferQ = []);
+                if (q.indexOf(desc) < 0) q.push(desc);
+                if (!self._wvSecDeferT) {
+                    self._wvSecDeferT = wvTimeout(() => {
+                        self._wvSecDeferT = null;
+                        const list: WvSectionDesc[] = (self._wvSecDeferQ || []).splice(0);
                         try {
-                            if (self._wvDestroyed || self[desc.inst]) return;
-                            if (wvLivePlugin() !== self) return;
-                            if (!desc.enabled(self)) return;
-                            self._wvBlRegisterSectionFor(desc);
+                            if (self._wvDestroyed || wvLivePlugin() !== self) return;
+                            wvPluginApiBatch(() => {
+                                for (const d of list) {
+                                    try {
+                                        g[d.at] = 0;
+                                        if (self[d.inst] || !d.enabled(self)) continue;
+                                        self._wvBlRegisterSectionFor(d);
+                                    } catch (e) {}
+                                }
+                            });
                         } catch (e) {}
                     }, 400);
                 }
@@ -2503,7 +2999,7 @@ class _BacklinksMixin {
                 if (lp && typeof lp[name] === "function") return lp[name](props);
                 return undefined;
             };
-            const key = M.registerSection({
+            const opts: any = {
                 paneID: desc.paneID,
                 pluginID: WV_BL_PLUGIN_ID,
                 header: { l10nID: desc.header.l10nID, l10nArgs: JSON.stringify({ count: 0 }), icon: desc.header.icon, darkIcon: desc.header.darkIcon },
@@ -2514,14 +3010,22 @@ class _BacklinksMixin {
                 onItemChange: hook(desc.hooks.itemChange),
                 onRender: hook(desc.hooks.render),
                 onAsyncRender: hook(desc.hooks.asyncRender),
-                // No header button: the header's counts list the levels
-                // (pane-scope.ts; MJT 2026-10-29, "Ok for A" -- the scope
+                // No header button on Backlinks / Links: the header's counts list
+                // the levels (pane-scope.ts; MJT 2026-10-29, "Ok for A" -- the scope
                 // button dev.98-111 carried here was redundant with them).
-            });
+            };
+            if (desc.buttons && desc.buttons.length) {
+                opts.sectionButtons = desc.buttons.map((b) => ({ type: b.type, icon: b.icon, darkIcon: b.darkIcon || b.icon, l10nID: b.l10nID, onClick: hook(b.onClick) }));
+            }
+            // WV-TEMP-INFOROWS (upstream-fixes.ts, #92): the registration makes Zotero re-order
+            // the panes of every Info box drawn now; the layer must be on before it.
+            try { self._wvWireInfoRowsFixAll(); } catch (e) {}
+            const key = M.registerSection(opts);
             if (!key) return false;
             self[desc.inst] = key;
             g[desc.glob] = key;
             this._wvBlKeepSectionOrder();
+            this._wvSidenavPlaceSoon();
             // A pane busy rendering processes the removal notice after this
             // registration and keeps its old element (the main library pane
             // did, 2026-10-22, while the context panes rebuilt theirs): sweep.
@@ -2549,6 +3053,95 @@ class _BacklinksMixin {
             const ids = ((data && data.options) || []).map((o: any) => o.paneID);
             if (ids.indexOf(bl) < ids.indexOf(lk)) { this._wvBlUnregisterSection(); this._wvBlRegisterSection(); }
         } catch (e) {}
+    }
+
+    /** Weavero's item-pane sections right after Zotero's own (after Related), before
+     *  other plugins' (MJT 2026-11-19: "After Zotero's own sections, before other
+     *  plugins'"). Zotero 11 keeps each window's section order in `sidenav.order`
+     *  (itemPaneSidenav.js getPersistedOrder / persistOrder; a drag or Move Section
+     *  Up / Down in the side navigation writes it) and appends a section missing from
+     *  it last, in registration order -- so another plugin registered first came first.
+     *  Here a Weavero section MISSING from the window's saved order is written in
+     *  beside Weavero's sections already placed, in WV_SIDENAV_ORDER (References,
+     *  Links, Backlinks), or after Zotero's last own section when none is; Zotero's
+     *  own observer then moves it. A section already in the saved order stays where
+     *  the user put it. True once there is nothing left to place. */
+    _wvSidenavPlaceOurs(win: any): boolean {
+        try {
+            const doc = win && win.document;
+            if (!doc || win.closed) return true;
+            const P: any = Zotero.Prefs;
+            const sns = Array.from(doc.querySelectorAll("item-pane-sidenav")) as any[];
+            const sn = sns.find((s: any) => typeof s.getPersistedOrder === "function");
+            if (!sn) return true;   // no section order in this Zotero
+            const prefix = win.CSS.escape(WV_BL_PLUGIN_ID) + "-";
+            const ours: string[] = [];
+            for (const s of sns) {
+                for (const b of Array.from(s.querySelectorAll(".btn[data-pane]")) as any[]) {
+                    const id = String(b.dataset.pane || "");
+                    if (id.startsWith(prefix) && !ours.includes(id)) ours.push(id);
+                }
+            }
+            if (!ours.length) return false;   // the side navigation has not drawn them yet
+            // Weavero's own default order: References above the link sections (MJT
+            // 2026-11-20, "As default, put the references above the links sections of
+            // Weavero"); a section not listed goes after these.
+            const rank = (id: string) => { const r = WV_SIDENAV_ORDER.indexOf(id.slice(prefix.length)); return r < 0 ? WV_SIDENAV_ORDER.length : r; };
+            ours.sort((a, b) => rank(a) - rank(b));
+            const saved: string[] = Array.from(sn.getPersistedOrder() || []).map(String);
+            const missing = ours.filter((id) => !saved.includes(id));
+            if (!missing.length) return true;
+            // Each missing section goes beside its placed Weavero neighbours in that
+            // order -- before the next one placed, else after the previous one -- so a
+            // section added later (References, after Links and Backlinks were placed)
+            // still lands in its own place; with none placed, after Zotero's last own.
+            // A section tied to one of Zotero's (WV_SIDENAV_TIE) goes right before or
+            // after it instead, and is nobody's neighbour.
+            const own: string[] = Array.isArray(sn._builtInPanes) ? sn._builtInPanes
+                : ["info", "abstract", "attachments", "notes", "note-info", "attachment-info", "attachment-annotations", "libraries-collections", "tags", "related"];
+            const tieOf = (id: string) => WV_SIDENAV_TIE[id.slice(prefix.length)] || null;
+            const free = ours.filter((x) => !tieOf(x));
+            for (const id of missing) {
+                let ownAt = -1;
+                for (let i = 0; i < saved.length; i++) if (own.includes(saved[i])) ownAt = i;
+                const tie = tieOf(id);
+                let at: number;
+                if (tie) at = saved.includes(tie.anchor) ? saved.indexOf(tie.anchor) + (tie.before ? 0 : 1) : ownAt + 1;
+                else {
+                    const k = free.indexOf(id);
+                    const next = free.slice(k + 1).find((x) => saved.includes(x));
+                    const prev = free.slice(0, k).reverse().find((x) => saved.includes(x));
+                    at = next ? saved.indexOf(next) : prev ? saved.indexOf(prev) + 1 : ownAt + 1;
+                }
+                saved.splice(at, 0, id);
+            }
+            const value = saved.join(",");
+            if (typeof P.setForWindow === "function") P.setForWindow(win, "sidenav.order", value);
+            else P.set("sidenav.order", value);
+            Zotero.debug("[Weavero] item pane: " + missing.length + " section(s) placed after Zotero's own");
+            return true;
+        }
+        catch (e) { Zotero.debug("[Weavero] _wvSidenavPlaceOurs err: " + e); return true; }
+    }
+
+    /** _wvSidenavPlaceOurs for `win` (every main window when absent), again every
+     *  second while the side navigation has not drawn Weavero's sections yet (an item
+     *  pane draws its sections when an item is first shown), up to a minute. */
+    _wvSidenavPlaceSoon(win?: any) {
+        const self: any = this;
+        const wins: any[] = win ? [win] : (wvMainWins() as any[]);
+        for (const w of wins) {
+            let n = 0;
+            const tick = () => {
+                try {
+                    const lp: any = wvLivePlugin();
+                    if (!lp || lp !== self || w.closed) return;
+                    if (lp._wvSidenavPlaceOurs(w) || ++n >= 60) return;
+                    wvTimeout(tick, 1000);
+                } catch (e) {}
+            };
+            wvTimeout(tick, 500);
+        }
     }
 
     /** Drop every section element built from an earlier registration (its
@@ -2594,6 +3187,13 @@ class _BacklinksMixin {
         const self: any = this;
         try {
             wvClearTimeout(self[desc.timer]); self[desc.timer] = null;
+            // A registration still waiting (the shared deferral above) is called off.
+            const q: WvSectionDesc[] | undefined = self._wvSecDeferQ;
+            if (q) {
+                const i = q.indexOf(desc);
+                if (i >= 0) q.splice(i, 1);
+                if (!q.length && self._wvSecDeferT) { wvClearTimeout(self._wvSecDeferT); self._wvSecDeferT = null; }
+            }
             const M = Zotero.ItemPaneManager;
             const g: any = Zotero;
             const key = self[desc.inst] || g[desc.glob];
@@ -2623,7 +3223,10 @@ class _BacklinksMixin {
 
     _wvBlHookItemChange({ body, doc, item, setEnabled, setL10nArgs }: any) {
         try {
-            const ok = !!(item && (
+            // Not for a feed item (MJT 2026-11-22, "not relevant ... in the
+            // Feeds"): no note can hold one and no link points at one (0 of his
+            // 2,331 feed items had a backlink, a note or an attachment).
+            const ok = !!(item && !item.isFeedItem && (
                 (item.isRegularItem && item.isRegularItem())
                 || (item.isAttachment && item.isAttachment())
                 || (item.isNote && item.isNote())));
@@ -2770,12 +3373,12 @@ class _BacklinksMixin {
      *  (a link; a citation with its page; a quote with the quoted
      *  annotation's page) -- the source is named by the headings above it. */
     _wvBlRowLabel(src: WvBacklinkSource, target: any): string {
-        if (src.ref === "citation") return "Note citation" + (src.locator ? " p. " + src.locator : "");
+        if (src.ref === "citation") return wvStr("weavero-bl-row-label", { ref: "citation", paged: src.locator ? "yes" : "no", page: String(src.locator || ""), file: "" });
         if (src.ref === "quote") {
             let pl = ""; try { pl = (target && target.isAnnotation && target.isAnnotation() && target.annotationPageLabel) || ""; } catch (e) {}
-            return "Note citation, annotation" + (pl ? " p. " + pl : "") + blAttOf(target);
+            return wvStr("weavero-bl-row-label", { ref: "quote", paged: pl ? "yes" : "no", page: String(pl), file: blAttOf(target) });
         }
-        return "Zotero link";
+        return wvStr("weavero-bl-row-label", { ref: "link" });
     }
 
     /** Which make of item link a reference is, and what it does (MJT
@@ -2791,29 +3394,32 @@ class _BacklinksMixin {
      *  `mark`: the chain's corner mark for it (lib/link-glyph.ts). */
     _wvBlRefKind(src: WvBacklinkSource, target: any): { mark: "zotero" | "cite"; kind: string; action: string } {
         try {
-            if (src.ref === "citation") return { mark: "cite", kind: "Note citation", action: src.locator ? "p. " + src.locator : "" };
+            if (src.ref === "citation") return { mark: "cite", kind: wvStr("weavero-bl-kind", { kind: "cite" }), action: src.locator ? wvStr("weavero-bl-page", { page: String(src.locator) }) : "" };
             if (src.ref === "quote") {
                 let pl = "", ann = false;
                 try { ann = !!(target && target.isAnnotation && target.isAnnotation()); pl = (ann && target.annotationPageLabel) || ""; } catch (e) {}
                 // Cited at a page of its own when the citation after it names
                 // another; an annotation gone leaves the citation's page.
                 const cited = src.locator && src.locator !== pl ? src.locator : "";
-                const action = ann ? "annotation" + (pl ? " p. " + pl : "") + (cited ? ", cited p. " + cited : "")
-                    : "annotation" + (src.locator ? ", p. " + src.locator : "");
-                return { mark: "cite", kind: "Note citation", action };
+                const form = ann ? (pl ? (cited ? "page-cited" : "page") : (cited ? "cited" : "plain"))
+                    : (src.locator ? "gone" : "plain");
+                const action = wvStr("weavero-bl-action-quote", { form, page: String((ann ? pl : src.locator) || ""), cited: String(cited || "") });
+                return { mark: "cite", kind: wvStr("weavero-bl-kind", { kind: "cite" }), action };
             }
             const url = unescapeEntities(String(src.url || ""));
             const host = (/^zotero:\/\/(select|open-pdf|open|note)\//.exec(url) || [])[1] || "";
+            const kind = wvStr("weavero-bl-kind", { kind: "zotero" });
             if (host === "note") {
-                const pos = blNotePos(url);
-                const at = pos ? " at " + (pos.charAt(0) === "#" ? "section " + pos.slice(1) : pos) : "";
-                return { mark: "zotero", kind: "Zotero link", action: "Open note" + at + (pos === "heading" ? "" : " (Better Notes)") };
+                const pos = blNotePosOf(url);
+                return { mark: "zotero", kind, action: wvStr("weavero-bl-action-open-note", { at: pos ? pos.at : "none", value: pos ? pos.value : "" }) };
             }
-            if (host === "select") return { mark: "zotero", kind: "Zotero link", action: "Show in library" };
+            if (host === "select") return { mark: "zotero", kind, action: wvStr("weavero-bl-action", { action: "select" }) };
             const p = wvBlParseLink(url);
-            const action = p && p.annotationKey ? "Open at annotation" : p && p.page ? "Open at page " + p.page : "Open";
-            return { mark: "zotero", kind: "Zotero link", action };
-        } catch (e) { return { mark: "zotero", kind: "Zotero link", action: "" }; }
+            const action = p && p.annotationKey ? wvStr("weavero-bl-action", { action: "annotation" })
+                : p && p.page ? wvStr("weavero-bl-action", { action: "page", page: String(p.page) })
+                : wvStr("weavero-bl-action", { action: "open" });
+            return { mark: "zotero", kind, action };
+        } catch (e) { return { mark: "zotero", kind: wvStr("weavero-bl-kind", { kind: "zotero" }), action: "" }; }
     }
 
     /** An item as one line of an item-pane row (MJT 2026-10-29: "you should
@@ -2844,10 +3450,10 @@ class _BacklinksMixin {
             if (it.isAnnotation && it.isAnnotation()) {
                 file = withFile ? blAttFile(it) : "";
                 const pl = it.annotationPageLabel;
-                chip = where || (pl ? "p. " + pl : "");
+                chip = where || (pl ? wvStr("weavero-bl-page", { page: String(pl) }) : "");
             }
         } catch (e) {}
-        return { icon: this._wvBlIcon(doc, it), main: main || "(untitled)", chip, file };
+        return { icon: this._wvBlIcon(doc, it), main: main || wvStr("weavero-common-untitled"), chip, file };
     }
 
     /** What a reference says about where in its target it lands, beyond
@@ -2856,9 +3462,9 @@ class _BacklinksMixin {
     _wvBlWhere(src: WvBacklinkSource, target: any): string {
         try {
             // A quote with its citation carries the citation's page (`joined`).
-            if (src.ref === "citation" || src.ref === "quote") return src.locator ? "p. " + src.locator : "";
+            if (src.ref === "citation" || src.ref === "quote") return src.locator ? wvStr("weavero-bl-page", { page: String(src.locator) }) : "";
             if (target.isNote && target.isNote()) return blNotePos(src.url);
-            if (target.isAttachment && target.isAttachment()) { const pg = src.page || src.locator; return pg ? "p. " + pg : ""; }
+            if (target.isAttachment && target.isAttachment()) { const pg = src.page || src.locator; return pg ? wvStr("weavero-bl-page", { page: String(pg) }) : ""; }
         } catch (e) {}
         return "";
     }
@@ -2872,16 +3478,17 @@ class _BacklinksMixin {
         try {
             if (!target || !item) return "";
             const isNote = !!(target.isNote && target.isNote());
-            const pos = isNote ? blNotePos(src && src.url) : "";
-            if (target.id === item.id) return pos ? "→ " + pos : "";
+            const pos = isNote ? blNotePosOf(src && src.url) : null;
+            const at = pos ? pos.at : "", value = pos ? pos.value : "";
+            if (target.id === item.id) return pos ? wvStr("weavero-bl-chip", { to: "here", at, value }) : "";
             if (target.isAnnotation && target.isAnnotation()) {
                 const pl = target.annotationPageLabel || "";
-                return "→ annotation" + (pl ? " p. " + pl : "") + blAttOf(target);
+                return wvStr("weavero-bl-chip", { to: pl ? "annotation-page" : "annotation", page: String(pl), file: blAttOf(target) });
             }
-            if (isNote) return "→ note" + (pos ? " " + pos : "");
+            if (isNote) return wvStr("weavero-bl-chip", { to: pos ? "note-pos" : "note", at, value });
             if (target.isAttachment && target.isAttachment()) {
                 const pg = src.page || src.locator;
-                return "→ " + blAttKind(target) + (pg ? " p. " + pg : "");
+                return wvStr("weavero-bl-chip", { to: pg ? "attachment-page" : "attachment", kind: blAttKindKey(target), page: String(pg || "") });
             }
         } catch (e) {}
         return "";
@@ -3042,7 +3649,7 @@ class _BacklinksMixin {
             if (!g) {
                 let title = "";
                 try { title = (owner.isNote && owner.isNote()) ? owner.getNoteTitle() : owner.getDisplayTitle(); } catch (x) {}
-                g = { owner, title: title || "(untitled)", srcs: new Map() };
+                g = { owner, title: title || wvStr("weavero-common-untitled"), srcs: new Map() };
                 groups.set(owner.id, g);
             }
             let rows = g.srcs.get(srcItem.id);
@@ -3088,7 +3695,7 @@ class _BacklinksMixin {
                     rowParent = wvHtmlEl(doc, "div", "wv-bl-src", undefined, box);
                     let title = "";
                     try { title = self._wvCountSourceLabel(srcItem, g.owner) || ""; } catch (e) {}
-                    heading(rowParent, srcItem, title || "(untitled)", () => self._wvBlOpenSource(srcItem, null), g.owner);
+                    heading(rowParent, srcItem, title || wvStr("weavero-common-untitled"), () => self._wvBlOpenSource(srcItem, null), g.owner);
                 }
                 const rows = (g.srcs.get(srcItem.id) || []).sort((a, b) => (a.src.at || 0) - (b.src.at || 0));
                 for (const r of rows) {
@@ -3108,7 +3715,7 @@ class _BacklinksMixin {
                         internal: r.src.internal ? g.title : null,
                         segs: r.src.excerpt.segs,
                         compact,
-                        open: (newWindow) => self._wvBlOpenSource(r.srcItem, r.src, { newWindow }),
+                        open: (where, rowEl) => self._wvBlOpenSource(r.srcItem, r.src, { where, from: rowEl }),
                         menu: (ev) => self._wvBlOpenMenu(ev, r.srcItem, g.owner, r.target),
                         card: (el) => self._wvBlCardShow(el),
                         onKey,
@@ -3145,7 +3752,7 @@ class _BacklinksMixin {
         try { head.appendChild(self._wvCountItemIcon(doc, win, target)); } catch (e) {}
         let label = "";
         try { label = self._wvCountSourceLabel(target, item) || ""; } catch (e) {}
-        wvHtmlEl(doc, "span", "wv-count-group-title", label || "(untitled)", head);
+        wvHtmlEl(doc, "span", "wv-count-group-title", label || wvStr("weavero-common-untitled"), head);
         const chip = self._wvCountHeadChip(doc, head, target, item);
         head.title = label + (chip ? " · " + chip : "");
         const n = wvHtmlEl(doc, "span", "wv-count-group-n", "", head);
@@ -3187,7 +3794,11 @@ class _BacklinksMixin {
             }
             if (k === "Enter" || k === " ") {
                 ev.preventDefault(); ev.stopPropagation();
-                if (typeof el._wvBlOpen === "function") el._wvBlOpen(!!ev.shiftKey);
+                // Enter's modifiers (open-where.ts): Ctrl/Cmd+Enter beside,
+                // Shift+Enter a new window; Space the plain open.
+                const lp: any = wvLivePlugin();
+                const where = k === " " ? "here" : ((lp && lp._wvOpenWhere(ev)) || "here");
+                if (typeof el._wvBlOpen === "function") el._wvBlOpen(where);
             }
         };
     }
@@ -3247,16 +3858,24 @@ class _BacklinksMixin {
                 blDrawSegs(doc, wvHtmlEl(doc, "div", "wv-bl-excerpt", undefined, text), o.segs);
             }
         }
-        row._wvBlOpen = (newWindow: boolean) => {
+        // Where it opens (open-where.ts, MJT 2026-11-17): a click's modifiers
+        // -- Ctrl/Cmd beside, Shift a new window -- and the middle button a
+        // tab in the background (a new window until then).
+        row._wvBlOpen = (where: WvOpenWhere) => {
             blCardHide(doc);
-            try { const p = o.open(newWindow); if (p && typeof p.catch === "function") p.catch(() => {}); } catch (e) {}
+            try { const p = o.open(where, row); if (p && typeof p.catch === "function") p.catch(() => {}); } catch (e) {}
         };
-        row.addEventListener("click", (ev: any) => { ev.stopPropagation(); row._wvBlOpen(!!ev.shiftKey); });
+        row.addEventListener("click", (ev: any) => {
+            ev.stopPropagation();
+            const lp: any = wvLivePlugin();
+            const where = lp ? lp._wvOpenWhere(ev) : "here";
+            if (where !== null) row._wvBlOpen(where);
+        });
         row.addEventListener("mousedown", (ev: any) => { if (ev.button === 1) ev.preventDefault(); row._wvBlMouse = true; });
         row.addEventListener("auxclick", (ev: any) => {
             if (ev.button !== 1) return;
             ev.preventDefault(); ev.stopPropagation();
-            row._wvBlOpen(true);
+            row._wvBlOpen("background");
         });
         row.addEventListener("contextmenu", (ev: any) => { ev.preventDefault(); ev.stopPropagation(); blCardHide(doc); o.menu(ev); });
         row.addEventListener("keydown", o.onKey);
@@ -3264,7 +3883,8 @@ class _BacklinksMixin {
         // keyboard focus; a mouse press focuses the row too, and that focus
         // is not asking for it.
         const win = doc.defaultView;
-        row.addEventListener("mouseenter", () => {
+        // MJT 2026-12-07 "Only on a real mouse move": armed by the first real move, not by an enter (lib/hover.ts).
+        wvOnRealHover(row, () => {
             try { win.clearTimeout(row._wvBlCardT); } catch (e) {}
             row._wvBlCardT = win.setTimeout(() => { if (row.matches(":hover")) o.card(row); }, BL_CARD_DELAY);
         });
@@ -3297,7 +3917,7 @@ class _BacklinksMixin {
         if (!src || !srcItem) return;
         this._wvBlCardOpen(row, (card: any, doc: any) => {
             this._wvBlCardLineage(card, doc, { srcItem, src, target: row._wvBlTarget, back: true });
-            wvHtmlEl(doc, "div", "wv-bl-card-foot", WV_BL_CARD_FOOT, card);
+            wvHtmlEl(doc, "div", "wv-bl-card-foot", wvBlCardFoot(), card);
         });
     }
 
@@ -3318,11 +3938,11 @@ class _BacklinksMixin {
             const cols = wvHtmlEl(doc, "div", "wv-bl-card-cols", undefined, card);
             const colS = wvHtmlEl(doc, "div", "wv-bl-card-col", undefined, cols);
             colS.setAttribute("data-side", "source");
-            wvHtmlEl(doc, "div", "wv-bl-card-side", "Item", colS);
+            wvHtmlEl(doc, "div", "wv-bl-card-side", wvStr("weavero-card-side-item"), colS);
             linS.forEach((it, i) => { if (i >= k) this._wvBlCardNode(doc, colS, it, i); });
             const colT = wvHtmlEl(doc, "div", "wv-bl-card-col", undefined, cols);
             colT.setAttribute("data-side", "target");
-            wvHtmlEl(doc, "div", "wv-bl-card-side", "Related", colT);
+            wvHtmlEl(doc, "div", "wv-bl-card-side", wvStr("weavero-card-side-related"), colT);
             linT.forEach((it, i) => { if (i >= k) this._wvBlCardNode(doc, colT, it, i); });
             if (foot) wvHtmlEl(doc, "div", "wv-bl-card-foot", foot, card);
         });
@@ -3388,12 +4008,12 @@ class _BacklinksMixin {
                 // under the tree (the link highlighted in it): not twice
                 // (MJT 2026-10-27, "The link context is displayed twice").
                 const cm = opts.noComment ? "" : String(item.annotationComment || "").replace(/\s+/g, " ").trim();
-                if (cm) sub.push("comment: " + clip(cm));
+                if (cm) sub.push(wvStr("weavero-bl-card-comment", { text: clip(cm) }));
             }
-            else if (item.isNote && item.isNote()) { kind = "note"; main = item.getNoteTitle() || "Note"; }
+            else if (item.isNote && item.isNote()) { kind = "note"; main = item.getNoteTitle() || wvStr("weavero-bl-card-note"); }
             else if (item.isAttachment && item.isAttachment()) { kind = "attachment"; main = item.getDisplayTitle() || blAttKind(item); }
             else {
-                main = item.getDisplayTitle() || "(untitled)";
+                main = item.getDisplayTitle() || wvStr("weavero-common-untitled");
                 let who = "", year = "", pub = "";
                 try { who = item.firstCreator || ""; } catch (e) {}
                 try { year = String(item.getField("date", true, true) || "").slice(0, 4); } catch (e) {}
@@ -3467,7 +4087,7 @@ class _BacklinksMixin {
         const colS = wvHtmlEl(doc, "div", "wv-bl-card-col", undefined, cols);
         colS.setAttribute("data-side", "source");
         if (!o.back) cols.appendChild(colT);
-        wvHtmlEl(doc, "div", "wv-bl-card-side", "Source", colS);
+        wvHtmlEl(doc, "div", "wv-bl-card-side", wvStr("weavero-card-side-source"), colS);
         linS.forEach((it, i) => { if (i >= k) this._wvBlCardNode(doc, colS, it, i, { noComment: it === o.srcItem }); });
         // The reference and its context under BOTH columns, the card's full
         // width: the arrow already says where it is written and where it
@@ -3487,14 +4107,13 @@ class _BacklinksMixin {
         lab.appendChild(wvRefMarkGlyphEl(doc, rk.mark, { cls: "wv-bl-card-ref-icon" }));
         wvHtmlEl(doc, "span", "wv-bl-card-ref-kind", rk.kind + (rk.action ? " — " + rk.action : ""), lab);
         blDrawSegs(doc, wvHtmlEl(doc, "div", "wv-bl-card-text", undefined, ref), this._wvBlWideSegs(o.srcItem, o.src));
-        wvHtmlEl(doc, "div", "wv-bl-card-side", "Target", colT);
+        wvHtmlEl(doc, "div", "wv-bl-card-side", wvStr("weavero-card-side-target"), colT);
         if (o.target) linT.forEach((it, i) => { if (i >= k) this._wvBlCardNode(doc, colT, it, i); });
         else {
-            wvHtmlEl(doc, "div", "wv-bl-card-broken", o.broken === "library" ? "Library not in this profile" : "Item not found", colT);
+            const why = o.broken === "library" ? "library" : "item";
+            wvHtmlEl(doc, "div", "wv-bl-card-broken", wvStr("weavero-bl-broken", { why }), colT);
             if (o.url) wvHtmlEl(doc, "div", "wv-bl-card-url", o.url, colT);
-            wvHtmlEl(doc, "div", "wv-lk-why", o.broken === "library"
-                ? "The link names a group library that is not in this profile."
-                : "No item in the library has this key: it was deleted, or the link is wrong.", colT);
+            wvHtmlEl(doc, "div", "wv-lk-why", wvStr("weavero-bl-broken-why", { why }), colT);
         }
     }
 
@@ -3708,23 +4327,33 @@ class _BacklinksMixin {
     /** A click on a source: a note opens in a tab (the note-tab invariant:
      *  ZoteroPane.openNote with openInWindow false); an annotation opens its
      *  file at that annotation through the same path a link click takes. */
-    async _wvBlOpenSource(srcItem: any, src: WvBacklinkSource, opts: { newWindow?: boolean } = {}) {
+    async _wvBlOpenSource(srcItem: any, src: WvBacklinkSource, opts: { newWindow?: boolean; where?: WvOpenWhere | null; from?: any } = {}) {
         const self: any = this;
         try {
             if (!srcItem) return;
+            // Where (open-where.ts, MJT 2026-11-17): Shift / Shift+Enter a new
+            // window (MJT 2026-10-26), Ctrl/Cmd beside the row's tab, the middle
+            // button a tab in the background; `newWindow` is the older callers'.
+            const where: WvOpenWhere = opts.where || (opts.newWindow ? "window" : "here");
+            const placed = async () => (where === "beside" || where === "background")
+                && !!(await self._wvOpenTarget(null, { item: srcItem }, where, opts.from));
+            const reveal = async (inst: any) => {
+                try { await this._wvBlRevealInNote(inst, srcItem, src && src.url, (src && src.ref) || "link", (src && src.nth) || 0, !!(src && src.joined)); } catch (e) {}
+            };
             if (srcItem.isNote && srcItem.isNote()) {
+                // Beside: the note's tab next to the row's, scrolled to the
+                // reference; in the background it is not on screen to scroll.
+                if (await placed()) { if (where === "beside") await reveal(null); return; }
                 const win = Zotero.getMainWindow();
                 if (win && win.ZoteroPane && typeof win.ZoteroPane.openNote === "function") {
-                    // A tab, or with Shift / a middle click a note window
-                    // (MJT 2026-10-26); either way scrolled to the reference.
-                    const inst = await win.ZoteroPane.openNote(srcItem.id, { openInWindow: !!opts.newWindow });
-                    if (inst || !opts.newWindow) {
-                        try { await this._wvBlRevealInNote(inst, srcItem, src && src.url, (src && src.ref) || "link", (src && src.nth) || 0, !!(src && src.joined)); } catch (e) {}
-                    }
+                    // A tab, or a note window; either way scrolled to the reference.
+                    const inst = wvOpenedInstance(await win.ZoteroPane.openNote(srcItem.id, { openInWindow: where === "window" }));
+                    if (inst || where !== "window") await reveal(inst);
                 }
                 return;
             }
-            if (opts.newWindow && await self._wvOpenItemInNewWindow(srcItem)) return;
+            if (where === "window" && await self._wvOpenItemInNewWindow(srcItem)) return;
+            if (await placed()) return;
             if (srcItem.isAnnotation && srcItem.isAnnotation()) {
                 const link = self._buildOpenLink(srcItem);
                 if (link) { await self.handleZoteroURI(link); return; }
@@ -3739,32 +4368,53 @@ class _BacklinksMixin {
      *  "OK"). The flash is an overlay above the editor that fades out --
      *  never a change to the note's DOM (ProseMirror owns it) nor its
      *  selection (typing would replace a selected link). The editor fills
-     *  its content asynchronously, so the link is polled for (3 s). */
+     *  its content asynchronously, so the link is polled for (3 s). A quote or
+     *  a citation is found in the editor's model (wvBlFindInModel: the
+     *  editor draws them without the attributes the index read, GitHub #80,
+     *  2026-12-11), the attribute search kept as the fallback. */
     async _wvBlRevealInNote(inst: any, note: any, url: string | null, ref: WvBacklinkSource["ref"] = "link", nth = 0, joined = false): Promise<boolean> {
         if (!url) return false;
+        const self = this as unknown as { _wvLkOut?(n: Zotero.Item): WvLkRow[] };
         const want = ref === "link" ? unescapeEntities(String(url)) : String(url);
         let iwin: any = null, range: any = null;
+        let inEd: { instanceID?: string | null; _iframeWindow?: Window } | null = null;
+        const find = (ei: { instanceID?: string | null } | null, iw: Window): Range | null => {
+            let r: Range | null = null;
+            if (ref !== "link") {
+                // The view of THIS editor instance: a note loaded into the
+                // same iframe has its own (the instance ids match across
+                // the frame, note-editor index.zotero.js).
+                const view = wvBlEditorView(iw, ei && ei.instanceID);
+                if (view) r = wvBlFindInModel(view, (self._wvLkOut && self._wvLkOut(note)) || [], want, ref, nth, joined);
+            }
+            const root = !r && iw.document && (iw.document.querySelector(".primary-editor") || iw.document.querySelector(".ProseMirror"));
+            if (root) r = wvBlFindInNote(root, want, ref, nth, joined);
+            return r;
+        };
         for (let i = 0; i < 30 && !range; i++) {
             try {
-                iwin = inst && inst._iframeWindow;
+                inEd = inst;
+                iwin = inEd && inEd._iframeWindow;
                 if (!iwin) {
                     // A tab opened another way: its note-editor element.
                     const win = Zotero.getMainWindow();
                     const tabID = win && win.Zotero_Tabs && win.Zotero_Tabs.getTabIDByItemID(note.id);
                     const ed = tabID && win.document.getElementById(tabID) && win.document.getElementById(tabID).querySelector("note-editor");
-                    iwin = ed && ed._editorInstance && ed._editorInstance._iframeWindow;
+                    inEd = ed && ed._editorInstance;
+                    iwin = inEd && inEd._iframeWindow;
                 }
-                const root = iwin && iwin.document && (iwin.document.querySelector(".primary-editor") || iwin.document.querySelector(".ProseMirror"));
-                if (root) range = wvBlFindInNote(root, want, ref, nth, joined);
+                if (iwin) range = find(inEd, iwin);
             } catch (e) { range = null; }
             if (!range) await new Promise(r => setTimeout(r, 100));
         }
         if (!range || !iwin) return false;
+        let el: Element | null = null;
         try {
-            const el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+            el = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
             if (el && el.scrollIntoView) el.scrollIntoView({ block: "center" });
         } catch (e) {}
-        wvBlFlash(iwin, range);
+        const edAt = inEd, winAt = iwin;
+        wvBlFlash(iwin, range, el, () => find(edAt, winAt));
         return true;
     }
 

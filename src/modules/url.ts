@@ -17,48 +17,53 @@
  *  Ordering: alphabetical within tier (bare-colon `name:` first,
  *  then slash `name://`). Keep in sync with the SCHEMES list in
  *  prefs.js and the grid in prefs.html. */
-import { schemeAltPart, joinSchemeAlt, buildUrlRegex, urlLinkClass } from "../lib/links";
+import { schemeAltPart, joinSchemeAlt, buildUrlRegex, urlLinkClass, wvIsWebURL, wvRemoteFileHost, wvRemoteFileTarget } from "../lib/links";
 import { wvTimeout } from "../lib/timers";
 import { wvCloneFor } from "../lib/xray";
-import { wvL10n } from "../lib/l10n";
+import { wvL10n, wvStr } from "../lib/l10n";
+import { wvIsRunnableFile, wvHasNoExtension, wvIsProgramHeader } from "../lib/open-guard";
+import { wvTabSessionErrText } from "../lib/tab-session";
 
+// What each scheme opens is said by the Settings pane's tooltips, weavero.ftl's
+// weavero-pref-links-scheme-<name> (the table held English `desc` texts nothing
+// read until the l10n branch, 2026-11-19).
 export const URL_SCHEMES = [
     // ---- Tier 1: bare-colon schemes (name:) -------------------------------
     { name: "magnet",   pref: "enableMagnetScheme",   sep: ":",
-      label: "magnet:",     desc: "Torrent magnet links" },
+      label: "magnet:", },
     { name: "mailto",   pref: "enableMailtoScheme",   sep: ":",
-      label: "mailto:",     desc: "Email addresses" },
+      label: "mailto:", },
     { name: "skype",    pref: "enableSkypeScheme",    sep: ":",
-      label: "skype:",      desc: "Skype calls / chats" },
+      label: "skype:", },
     { name: "sms",      pref: "enableSmsScheme",      sep: ":",
-      label: "sms:",        desc: "SMS messages" },
+      label: "sms:", },
     { name: "spotify",  pref: "enableSpotifyScheme",  sep: ":",
-      label: "spotify:",    desc: "Spotify tracks / playlists" },
+      label: "spotify:", },
     { name: "tel",      pref: "enableTelScheme",      sep: ":",
-      label: "tel:",        desc: "Phone numbers" },
+      label: "tel:", },
     // ---- Tier 2: slash schemes (name://) ----------------------------------
     { name: "discord",  pref: "enableDiscordScheme",  sep: "://",
-      label: "discord://",  desc: "Discord servers" },
+      label: "discord://", },
     { name: "evernote", pref: "enableEvernoteScheme", sep: "://",
-      label: "evernote://", desc: "Evernote notes" },
+      label: "evernote://", },
     { name: "figma",    pref: "enableFigmaScheme",    sep: "://",
-      label: "figma://",    desc: "Figma files" },
+      label: "figma://", },
     { name: "file",     pref: "enableFileScheme",     sep: "://",
-      label: "file://",     desc: "Local files" },
+      label: "file://", },
     { name: "ftp",      pref: "enableFtpScheme",      sep: "://",
-      label: "ftp://",      desc: "FTP servers" },
+      label: "ftp://", },
     { name: "msteams",  pref: "enableMsteamsScheme",  sep: "://",
-      label: "msteams://",  desc: "Microsoft Teams" },
+      label: "msteams://", },
     { name: "notion",   pref: "enableNotionScheme",   sep: "://",
-      label: "notion://",   desc: "Notion pages" },
+      label: "notion://", },
     { name: "obsidian", pref: "enableObsidianScheme", sep: "://",
-      label: "obsidian://", desc: "Obsidian notes" },
+      label: "obsidian://", },
     { name: "slack",    pref: "enableSlackScheme",    sep: "://",
-      label: "slack://",    desc: "Slack channels" },
+      label: "slack://", },
     { name: "vscode",   pref: "enableVscodeScheme",   sep: "://",
-      label: "vscode://",   desc: "VS Code workspaces / files" },
+      label: "vscode://", },
     { name: "zoommtg",  pref: "enableZoomScheme",     sep: "://",
-      label: "zoommtg://",  desc: "Zoom meetings" },
+      label: "zoommtg://", },
 ];
 
 // Better BibTeX export-translator IDs (stable, registered by the BBT plugin).
@@ -72,6 +77,16 @@ export const WV_LOADURI_WIRE_V = 4;   // 2: also the paper-key open links (0.22.
 // Wire version for the Zotero.CommandLineIngester.ingest wrap (stolen-focus
 // fix). Same bump discipline as WV_LOADURI_WIRE_V.
 export const WV_CMDLINE_WIRE_V = 1;
+
+/** App-link schemes that always get the confirmation prompt, Open without
+ *  confirmation or not: Weavero never skips it for them, nor turns off the
+ *  profile-wide ask-before-opening (`_applyAppLinkConfirmPref`). */
+export const WV_ALWAYS_ASK_SCHEMES: readonly string[] = ["file"];
+
+/** How many file:// links to another computer Weavero remembers as opened
+ *  (weavero.remoteFileLinksOpened, a JSON list): past it the oldest goes.
+ *  The same cap for the local ones (weavero.localFileLinksOpened). */
+export const WV_REMOTE_FILE_LINKS_MAX = 500;
 
 export const BBT_BIBTEX_TRANSLATOR_ID = "ca65189f-8815-4afe-8c8b-8c7c15f0edca";
 export const BBT_BIBLATEX_TRANSLATOR_ID = "f895aa0d-f28e-47fe-b247-2ea77c6ed583";
@@ -103,12 +118,16 @@ export const WV_COPY_AS: WvCopyAsEntry[] = [
     { key: "sep1", sep: true, visible: (p, items) => items.length > 0 },
     // ONE link selecting the whole set (`.../items?itemKey=K1,K2` for several).
     { key: "selectLink", l10n: () => ({ id: "weavero-menu-copy-as-select-link", args: { collection: "no" } }), visible: (p, items) => items.some((it: any) => !!p._buildSelectLink(it)), run: (p, items) => p._copyCombinedSelectLink(items, {}) },
-    { key: "openLink", l10n: (p, items) => ({ id: "weavero-menu-copy-as-open-link", args: { external: items.length === 1 && p._isExternalOpenTarget(items[0]) ? "yes" : "no" } }), visible: (p, items) => items.some((it: any) => !!p._buildOpenLink(it)), run: (p, items) => p._copyItemLinks(items, "open") },
+    { key: "openLink", l10n: (p, items) => ({ id: "weavero-menu-copy-as-open-link", args: { target: p._wvOpenLinkTarget(items) } }), visible: (p, items) => items.some((it: any) => !!p._buildOpenLink(it)), run: (p, items) => p._copyItemLinks(items, "open") },
     { key: "onlineLink", cite: true, l10n: () => ({ id: "weavero-menu-copy-as-online-link" }), visible: (p, c) => p._anyHasWebURL(c), run: (p, c) => p._copyOnlineLibraryLinks(c) },
     { key: "sepBbt", sep: true, visible: (p) => p._isBetterBibTeXActive() },
     { key: "bibtex", cite: true, l10n: () => ({ id: "weavero-menu-copy-as-bbt-bibtex" }), visible: (p, c) => p._isBetterBibTeXActive() && c.length > 0, run: (p, c) => p._copyExportToClipboard(c, BBT_BIBTEX_TRANSLATOR_ID) },
     { key: "biblatex", cite: true, l10n: () => ({ id: "weavero-menu-copy-as-bbt-biblatex" }), visible: (p, c) => p._isBetterBibTeXActive() && c.length > 0, run: (p, c) => p._copyExportToClipboard(c, BBT_BIBLATEX_TRANSLATOR_ID) },
 ];
+
+/** `this` inside urlMethods: the assembled WeaveroPlugin (index.ts mixes these onto its prototype), typed
+ *  like the class-based bundles (`[k: string]: any`) until the plugin gets a real type. */
+type WvUrlThis = { [k: string]: any };
 
 export const urlMethods = {
     /** Source string for the alternation between the always-on schemes
@@ -179,6 +198,20 @@ export const urlMethods = {
         } catch (e) { return false; }
     },
 
+    /** Whether a link of `scheme` opens without the confirmation prompt: the
+     *  user asked for that (Open without confirmation, under Links and Relations)
+     *  for a scheme they enabled -- and never a scheme in WV_ALWAYS_ASK_SCHEMES,
+     *  whatever is ticked: a file link always gets the prompt. */
+    _wvSkipConfirmFor(scheme: string): boolean {
+        try {
+            const s = String(scheme || "").toLowerCase();
+            if (!s || WV_ALWAYS_ASK_SCHEMES.includes(s)) return false;
+            if (!(this as any)._getEnableLinksAndRelations()) return false;
+            if (!Zotero.Prefs.get("weavero.enableAppLinksSkipConfirm")) return false;
+            return this._wvAppSchemeEnabled(s);
+        } catch (e) { return false; }
+    },
+
     /** Single-match regex for a URL in plain text (rules in
      *  src/lib/links.ts buildUrlRegex: the body stops at whitespace and
      *  common trailing punctuation; never inside an `xmlns` value, #56).
@@ -240,7 +273,7 @@ export const urlMethods = {
      *  tree, as a `zotero://select` scope segment, or null when the
      *  selected row isn't a real collection (library root, a saved
      *  search, My Publications, Trash, …) or no main window is open.
-     *  Used so "Copy Select Link" from inside a collection produces
+     *  Used so "Copy zotero://select Link" from inside a collection produces
      *  `zotero://select/<lib>/collections/<collKey>/items/<itemKey>` —
      *  Zotero navigates to that collection (expanding its ancestors)
      *  before selecting the item. Only the leaf collection key fits in
@@ -326,6 +359,160 @@ export const urlMethods = {
         } catch (e) { return false; }
     },
 
+    /** Off Windows: whether `path` is a PROGRAM by what it is rather than by
+     *  its name -- the name rule (lib/open-guard.ts) cannot see a script
+     *  without an extension (Ubuntu W15, 2026-11-24: a `#!/bin/sh` file
+     *  without one, opened from a link after Open, went to the desktop's
+     *  application for shell scripts). MJT 2026-11-24, "Bit + program
+     *  content": the executable bit AND either a program's first bytes
+     *  (wvIsProgramHeader: `#!`, ELF, Mach-O, universal binary) or a name with
+     *  no extension (macOS Terminal runs an extension-less +x text file as a
+     *  shell script). The bit alone is not enough: NTFS and exFAT drives are
+     *  often mounted with every file +x, and a PDF there must still be asked
+     *  about, not refused. A folder is never one: Unix's isExecutable has no
+     *  folder check (nsLocalFileUnix.cpp: access(X_OK), which a searchable
+     *  folder passes), and a folder link opens the file manager. A file that
+     *  is not there is not one either (the callers say "not found" or let
+     *  Zotero do). Windows: false -- the extension decides there, as the
+     *  system does (`_wvExecBitApplies`, which the guard specs switch on).
+     *  Cannot tell -- the bit, or the first bytes of a file that has it: true,
+     *  never run. Guards: file-links.spec.js, open-guard.spec.js. */
+    async _wvRunsAsProgram(path: string): Promise<boolean> {
+        try {
+            if (!this._wvExecBitApplies()) return false;
+            const f: any = Zotero.File.pathToFile(path);
+            if (!f.exists() || f.isDirectory()) return false;
+            if (!f.isExecutable()) return false;
+        } catch (e) {
+            Zotero.debug("[Weavero] executable-bit check err: " + e);
+            return true;
+        }
+        if (wvHasNoExtension(path)) return true;
+        try {
+            const head = await IOUtils.read(path, { maxBytes: 4 });
+            return wvIsProgramHeader(head);
+        } catch (e) {
+            Zotero.debug("[Weavero] program-header read err: " + e);
+            return true;
+        }
+    },
+
+    /** Whether the executable bit decides anything here (not on Windows). */
+    _wvExecBitApplies(): boolean {
+        return !Zotero.isWin;
+    },
+
+    /** Whether a link, a row or a card may open the attachment `att` (security
+     *  review 2026-11-22). A file Zotero's own reader shows opens. A file the
+     *  system would run (lib/open-guard.ts, or off Windows a program by its
+     *  bit and content: `_wvRunsAsProgram`) is never opened from there: it is
+     *  refused with a notice. Any other file -- one Zotero cannot show, or
+     *  shows only through an external viewer the user set -- opens in another
+     *  application only after the user confirms, the real file name in front
+     *  of them. Anything that is not a stored file is not this check's.
+     *  `askExternal: false` opens that other file with no question, as Zotero's
+     *  own double-click does (zoteroPane.js viewAttachment): ONLY for a row that
+     *  names the attachment itself -- the reference menu's rows of a cited item's
+     *  files (MJT 2026-11-24, "Open, no question"). A program is refused all the
+     *  same. */
+    async _wvMayOpenAttachment(att: any, win?: any, opts?: { askExternal?: boolean }): Promise<boolean> {
+        try {
+            if (!att || !att.isAttachment || !att.isAttachment()) return true;
+            if (!this._isOpenableFileAttachment(att)) return true;
+            const type = att.attachmentReaderType || "";
+            let viewer = "";
+            try { viewer = type ? String(Zotero.Prefs.get("fileHandler." + type) || "") : ""; } catch (e) {}
+            if (type && !viewer) return true;
+            let name = "";
+            let path = "";
+            try { const p = await att.getFilePathAsync(); if (p) { path = String(p); name = PathUtils.filename(p); } } catch (e) {}
+            if (!name) { try { name = String(att.attachmentFilename || ""); } catch (e) {} }
+            if (wvIsRunnableFile(name) || (path && await this._wvRunsAsProgram(path))) {
+                (this as any)._wvShowLinkRefused(wvStr("weavero-misc-link-refused-runnable", { name }), win);
+                return false;
+            }
+            if (type) return true;   // the external viewer the user chose for this type
+            if (opts && opts.askExternal === false) return true;
+            return !!(this as any)._wvAskOpenExternal(win, name);
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvMayOpenAttachment err: " + e);
+            return false;
+        }
+    },
+
+    /** Whether "Open in External Viewer" (the items menu, the tab menu) may
+     *  hand the file `path` of the attachment `att` to the system
+     *  (Zotero.launchFile). A file the system would run is refused with
+     *  Weavero's notice, on every Zotero version: the same rule as
+     *  `_wvMayOpenAttachment` (lib/open-guard.ts, and off Windows
+     *  `_wvRunsAsProgram`). Then Zotero's own check where it has one:
+     *  11.0-beta.8 (112fe9309, "Refuse executable files however they're
+     *  opened") refuses in `Zotero.FileHandlers.canLaunch` every file
+     *  `isExecutable()` calls one, with its own alert; asked as a file the user
+     *  opens from his own list (`fromLink: false`), it asks nothing else. Until
+     *  this check (1.3.0-trial1202) the entry launched any file, a program
+     *  included. A check that fails: false, nothing opens. Guard:
+     *  test/open-guard.spec.js ("Open in External Viewer refuses a program
+     *  file"). */
+    async _wvMayLaunchExternal(att: Zotero.Item | null, path: string, win?: Window): Promise<boolean> {
+        try {
+            const name = PathUtils.filename(path);
+            if (wvIsRunnableFile(name) || await this._wvRunsAsProgram(path)) {
+                this._wvShowLinkRefused(wvStr("weavero-misc-link-refused-runnable", { name }), win);
+                return false;
+            }
+            const FH = (Zotero as unknown as { FileHandlers?: { canLaunch?: (p: string, o: { libraryID?: number, fromLink?: boolean, window?: Window }) => boolean } }).FileHandlers;
+            if (FH && typeof FH.canLaunch === "function") {
+                return !!FH.canLaunch(path, { libraryID: att ? att.libraryID : undefined, fromLink: false, window: win });
+            }
+            return true;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvMayLaunchExternal err: " + wvTabSessionErrText(e));
+            return false;
+        }
+    },
+
+    /** The question before a file opens in another application: Open or
+     *  Cancel, Cancel the default. True: Open. */
+    _wvAskOpenExternal(win: any, name: string): boolean {
+        try {
+            const w = (win && win.document) ? win : Zotero.getMainWindow();
+            const ps: any = Services.prompt;
+            const flags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
+                + ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL
+                + ps.BUTTON_POS_1_DEFAULT;
+            return ps.confirmEx(w, wvStr("weavero-misc-open-external-title"),
+                wvStr("weavero-misc-open-external-message", { name: name || "?" }),
+                flags, wvStr("weavero-misc-open-external-button"), "", "", null, {}) === 0;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvAskOpenExternal err: " + e);
+            return false;
+        }
+    },
+
+    /** The web page a paper with no file of its own opens: its URL field when
+     *  that is an http(s) address, else its DOI at doi.org, else the first
+     *  http(s) URL of its attachments -- what Zotero's View Online offers
+     *  (locateMenu.js), never a file or an application link. Null: none. */
+    _wvItemWebURL(item: any): string | null {
+        try {
+            if (!item || !item.getField) return null;
+            const url = String(item.getField("url") || "").trim();
+            if (wvIsWebURL(url)) return url;
+            const doi = item.getField("DOI");
+            const clean = doi && (Zotero.Utilities as any).cleanDOI ? (Zotero.Utilities as any).cleanDOI(doi) : null;
+            if (clean) return "https://doi.org/" + encodeURIComponent(clean);
+            if (item.isRegularItem && item.isRegularItem()) {
+                for (const id of item.getAttachments() || []) {
+                    const a: any = Zotero.Items.get(id);
+                    const u = a ? String(a.getField("url") || "").trim() : "";
+                    if (wvIsWebURL(u)) return u;
+                }
+            }
+        } catch (e) {}
+        return null;
+    },
+
     /** For a regular item, pick the attachment an "Open" link should
      *  target — preferring PDF, then EPUB, then HTML snapshot, then any
      *  other stored file attachment (which `zotero://open` opens with
@@ -339,8 +526,8 @@ export const urlMethods = {
             if (!item || !item.isRegularItem || !item.isRegularItem()) return null;
             // The user's chosen default wins over the ranking below, exactly
             // as it does for double-click. This one is the worst place to get
-            // wrong: the chosen key is BAKED INTO the link, so a "Copy Open
-            // Link" built from the heuristic keeps opening the other file
+            // wrong: the chosen key is BAKED INTO the link, so a "Copy
+            // zotero://open Link" built from the heuristic keeps opening the other file
             // forever -- for the user and for anyone they send it to (found
             // 2026-08-04). Only a stored FILE attachment can be a link target
             // (`zotero://open` requires one), so a chosen note or linked URL
@@ -1122,8 +1309,8 @@ export const urlMethods = {
 
     /** Whether `item`'s open link (if any) opens in an *external* app
      *  rather than Zotero's reader — i.e. the file it points at is not
-     *  a PDF / EPUB / HTML snapshot. Used to suffix the "Copy Open
-     *  Link" menu label with "(external app)" so the user knows the
+     *  a PDF / EPUB / HTML snapshot. Used to suffix the "Copy
+     *  zotero://open Link" menu label with "(external app)" so the user knows the
      *  link won't open inside Zotero. Returns false when there's no
      *  open link at all (the menu entry is hidden in that case). */
     _isExternalOpenTarget(item) {
@@ -1142,6 +1329,16 @@ export const urlMethods = {
             const t = att.attachmentReaderType;
             return !(t === "pdf" || t === "epub" || t === "snapshot");
         } catch (e) { return false; }
+    },
+
+    /** What the open link(s) of `items` are, for the labels that name them
+     *  (`$target` in weavero.ftl): "note" when every one is a note's
+     *  (zotero://note/..., `_buildNoteLink`), "external" for one item whose
+     *  file opens in another application, else "open". */
+    _wvOpenLinkTarget(items) {
+        const own = items.filter((it) => !!this._buildOpenLink(it));
+        if (own.length && own.every((it) => it.isNote && it.isNote())) return "note";
+        return own.length === 1 && this._isExternalOpenTarget(own[0]) ? "external" : "open";
     },
 
     /** Copy `items`' links to the clipboard, one per line.
@@ -1429,10 +1626,19 @@ export const urlMethods = {
      *  `alwaysAskBeforeHandling` / `preferredAction` overrides set
      *  by `_applyAppLinkConfirmPref` are honored. */
     _launchURL(url) {
-        if (!url) return;
+        if (!url) return undefined;
         // Schemeless `www.` links (uniform autolink -- URL_REGEX matches them
         // as web links): give them an https scheme before dispatch.
         if (/^www\./i.test(url)) url = "https://" + url;
+        // A file on another computer is not opened from a link: on Windows
+        // the attempt alone connects to that computer and signs in to it --
+        // unless the user allowed such links in Settings, and then each one
+        // asks once (`_wvOpenRemoteFileLink`).
+        const remote = wvRemoteFileHost(url);
+        if (remote !== null) {
+            this._wvOpenRemoteFileLink(url, remote);
+            return undefined;
+        }
         try {
             // zotero:// URLs must NOT go through the OS dispatch
             // (which would trigger Firefox's "Allow this site to open
@@ -1442,36 +1648,29 @@ export const urlMethods = {
             // directly into ZoteroPane / Reader / openNote.
             if (url.startsWith("zotero://")) {
                 this.handleZoteroURI(url);
-                return;
+                return undefined;
             }
             const cls = this._urlLinkClass(url);
             if (cls === "wv-link-app") {
-                // An option of Links & Relations (Settings greys it with that
-                // master): off with it (prefs.4, MJT 2026-10-17).
-                let skip = false;
-                try { skip = !!(this as any)._getEnableLinksAndRelations() && !!Zotero.Prefs.get(
-                    "weavero.enableAppLinksSkipConfirm"); }
-                catch (e) {}
-                if (skip) {
-                    const m = /^([a-z][a-z0-9+.-]+):/i.exec(url);
-                    const scheme = m && m[1].toLowerCase();
-                    // ONLY a scheme the user enabled in Settings (and the App
-                    // links master) takes the no-prompt path: `wv-link-app`
-                    // is every non-web scheme, so "open without confirmation"
-                    // for one scheme used to hand ANY scheme in a shared note
-                    // (ms-msdt:, search-ms:, ...) straight to the OS handler
-                    // (survey 2026-10-06). Everything else falls through to
-                    // Zotero.launchURL and its prompt.
-                    if (scheme && this._wvAppSchemeEnabled(scheme)) {
-                        const svc = Components.classes[
-                            "@mozilla.org/uriloader/external-protocol-service;1"]
-                            .getService(Components.interfaces.nsIExternalProtocolService);
-                        const handlerInfo = svc.getProtocolHandlerInfo(scheme);
-                        if (handlerInfo) {
-                            const uri = Services.io.newURI(url, null, null);
-                            handlerInfo.launchWithURI(uri, null);
-                            return;
-                        }
+                const m = /^([a-z][a-z0-9+.-]+):/i.exec(url);
+                const scheme = m && m[1].toLowerCase();
+                // ONLY a scheme the user enabled in Settings (and the App
+                // links master, under Links and Relations: prefs.4, MJT
+                // 2026-10-17) takes the no-prompt path, and never a file link
+                // (`_wvSkipConfirmFor`): `wv-link-app` is every non-web scheme,
+                // so "open without confirmation" for one scheme used to hand
+                // ANY scheme in a shared note (ms-msdt:, search-ms:, ...)
+                // straight to the OS handler (survey 2026-10-06). Everything
+                // else falls through to Zotero.launchURL and its prompt.
+                if (scheme && this._wvSkipConfirmFor(scheme)) {
+                    const svc = Components.classes[
+                        "@mozilla.org/uriloader/external-protocol-service;1"]
+                        .getService(Components.interfaces.nsIExternalProtocolService);
+                    const handlerInfo = svc.getProtocolHandlerInfo(scheme);
+                    if (handlerInfo) {
+                        const uri = Services.io.newURI(url, null, null);
+                        handlerInfo.launchWithURI(uri, null);
+                        return undefined;
                     }
                 }
             }
@@ -1488,10 +1687,293 @@ export const urlMethods = {
             // 133709). Until then, every mailto:/obsidian:// click on the
             // default (confirm) path died in this catch. Do what the fix
             // does. Retire when strict_min_version >= 10.0.3.
-            if (!this._wvLaunchNonHttpWithPrincipal(url)) {
-                Zotero.debug("[Weavero] _launchURL fallback err: " + e);
+            if (this._wvLaunchNonHttpWithPrincipal(url)) return undefined;
+            // A file on this computer, and the system has no handler for
+            // file links (stock Ubuntu): Weavero's own question, then the
+            // file itself (`_wvOpenLocalFileLink`). A link to another
+            // computer never gets here (returned above). Its promise is
+            // handed back for the guard spec; callers need not wait.
+            if (/^\s*file:/i.test(String(url))) {
+                return this._wvOpenLocalFileLink(url);
             }
+            Zotero.debug("[Weavero] _launchURL fallback err: " + e);
         }
+        return undefined;
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // file:// links to another computer (MJT 2026-11-23: "Should be possible to
+    // activate from the settings. Still clickable, but just ask confirmation the
+    // first time using such a link"). Off (the default): refused with a notice,
+    // as since the security review. On (weavero.remoteFileLinks, under the file
+    // scheme in Settings): a link not opened before asks once -- Weavero's own
+    // question, the full target and the server in front of the user, Cancel the
+    // default -- and Open launches it and remembers it; a remembered link opens
+    // with no question. Remembered per LINK (wvRemoteFileTarget's key), never per
+    // server: another link planted to the same server asks again. At most
+    // WV_REMOTE_FILE_LINKS_MAX, the oldest dropped; switching the setting off
+    // forgets them (prefs-observers.ts, and here at the next click). A file the
+    // system would run (lib/open-guard.ts) is refused even then, as from any
+    // link. Guard: test/file-links.spec.js.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** Whether file:// links to another computer may open: the setting, under
+     *  the switches the file scheme itself needs (Links and Relations, App links,
+     *  file://). */
+    _wvRemoteFileLinksOn(): boolean {
+        try {
+            if (!Zotero.Prefs.get("weavero.remoteFileLinks")) return false;
+            if (!(this as any)._getEnableLinksAndRelations()) return false;
+            return this._wvAppSchemeEnabled("file");
+        } catch (e) { return false; }
+    },
+
+    /** The links to another computer the user has opened (their keys), oldest
+     *  first. */
+    _wvRemoteFileLinksList(): string[] {
+        try {
+            const raw = String(Zotero.Prefs.get("weavero.remoteFileLinksOpened") || "");
+            if (!raw) return [];
+            const a = JSON.parse(raw);
+            return Array.isArray(a) ? a.filter((k: any) => typeof k === "string" && k) : [];
+        } catch (e) { return []; }
+    },
+
+    /** Remember the link `key` (the oldest dropped past the cap). */
+    _wvRemoteFileLinksRemember(key: string) {
+        try {
+            const list = this._wvRemoteFileLinksList().filter((k: string) => k !== key);
+            list.push(key);
+            while (list.length > WV_REMOTE_FILE_LINKS_MAX) list.shift();
+            Zotero.Prefs.set("weavero.remoteFileLinksOpened", JSON.stringify(list));
+        } catch (e) { Zotero.debug("[Weavero] remote file links: remember err: " + e); }
+    },
+
+    /** The setting off: the remembered links are forgotten. */
+    _wvRemoteFileLinksSync() {
+        try {
+            if (Zotero.Prefs.get("weavero.remoteFileLinks")) return;
+            if (Services.prefs.prefHasUserValue("extensions.zotero.weavero.remoteFileLinksOpened")) {
+                Zotero.Prefs.clear("weavero.remoteFileLinksOpened");
+            }
+        } catch (e) {}
+    },
+
+    /** A click on a file:// link to another computer (`host`, as
+     *  wvRemoteFileHost reads it). */
+    _wvOpenRemoteFileLink(url: string, host: string) {
+        try {
+            const t = wvRemoteFileTarget(url);
+            if (!this._wvRemoteFileLinksOn() || !t || t.host === "?") {
+                this._wvRemoteFileLinksSync();
+                (this as any)._wvShowLinkRefused(wvStr("weavero-misc-link-refused-remote-file", { host: (t && t.host !== "?") ? t.host : host }));
+                return;
+            }
+            // The name rule only: off Windows such a link names no path on this
+            // computer whose executable bit could be read (`_wvRunsAsProgram`),
+            // and on Windows the extension decides anyway (W15, 2026-11-24).
+            if (wvIsRunnableFile(t.path)) {
+                (this as any)._wvShowLinkRefused(wvStr("weavero-misc-link-refused-runnable", { name: t.unc }));
+                return;
+            }
+            if (!this._wvRemoteFileLinksList().includes(t.key)) {
+                // The one question of this click: the launch below goes to the
+                // system directly, never through Zotero.launchURL (whose
+                // loadURI would ask again).
+                if (!this._wvAskOpenRemoteFile(null, t)) return;
+                this._wvRemoteFileLinksRemember(t.key);
+            }
+            this._wvLaunchRemoteFile(t, url);
+        } catch (e) { Zotero.debug("[Weavero] _wvOpenRemoteFileLink err: " + e); }
+    },
+
+    /** The question before a link to another computer opens the first time:
+     *  Open or Cancel, Cancel the default. True: Open. */
+    _wvAskOpenRemoteFile(win: any, t: { host: string; unc: string }): boolean {
+        try {
+            const w = (win && win.document) ? win : Zotero.getMainWindow();
+            const ps: any = Services.prompt;
+            const flags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
+                + ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL
+                + ps.BUTTON_POS_1_DEFAULT;
+            return ps.confirmEx(w, wvStr("weavero-misc-open-remote-file-title"),
+                wvStr("weavero-misc-open-remote-file-message", { host: t.host, target: t.unc }),
+                flags, wvStr("weavero-misc-open-remote-file-button"), "", "", null, {}) === 0;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvAskOpenRemoteFile err: " + e);
+            return false;
+        }
+    },
+
+    /** Launch a link to another computer the user has allowed. Windows: the
+     *  UNC path, launched as a file (nsIFile.launch, what Zotero.launchFile
+     *  does first -- the system opens it, Gecko asks nothing). Elsewhere: the
+     *  system's own handler for the address (launchWithURI on the OS handler,
+     *  no Gecko prompt either). Never Zotero.launchURL: its loadURI shows
+     *  Gecko's "open this link?" prompt -- a second question. */
+    _wvLaunchRemoteFile(t: { unc: string }, url: string): boolean {
+        try {
+            if (Zotero.isWin) return this._wvLaunchPath(t.unc);
+            return this._wvLaunchViaOS(url);
+        } catch (e) { Zotero.debug("[Weavero] _wvLaunchRemoteFile err: " + e); return false; }
+    },
+
+    /** Windows: hand the path to the system (ShellExecute through
+     *  nsIFile.launch); a failure is logged, never handed on to a prompt. */
+    _wvLaunchPath(path: string): boolean {
+        try {
+            const f: any = Zotero.File.pathToFile(path);
+            f.launch();
+            return true;
+        } catch (e) { Zotero.debug("[Weavero] remote file link: launch err: " + e); return false; }
+    },
+
+    /** Elsewhere: the system's handler for `url`, without Gecko's prompt. */
+    _wvLaunchViaOS(url: string): boolean {
+        try {
+            const Ci = Components.interfaces;
+            const svc = Components.classes["@mozilla.org/uriloader/external-protocol-service;1"]
+                .getService(Ci.nsIExternalProtocolService);
+            const found: any = {};
+            const hi = svc.getProtocolHandlerInfoFromOS("file", found);
+            if (!hi) return false;
+            hi.preferredAction = Ci.nsIHandlerInfo.useSystemDefault;
+            hi.launchWithURI(Services.io.newURI(url, null, null), null);
+            return true;
+        } catch (e) { Zotero.debug("[Weavero] remote file link: OS launch err: " + e); return false; }
+    },
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // file:// links to a file on THIS computer when the system has no handler
+    // for file links (MJT 2026-11-24: "Ask, then open"). Stock Ubuntu sets no
+    // x-scheme-handler/file default: Zotero.launchURL throws "Handler not found
+    // for 'file' URLs", the 10.0.2 shim finds no handler either, and until
+    // 1.2.3 a click did nothing and said nothing (Ubuntu, Zotero 11, 2026-11-24).
+    // Weavero then asks -- its own question, the full path in front of the
+    // user, Cancel the default, as for a link to another computer -- and opens
+    // the FILE the way Zotero opens an attachment it cannot show
+    // (Zotero.launchFile: the system's application for that type of file). An
+    // Open is remembered per link (the exact path, weavero.localFileLinksOpened,
+    // the same cap); a file the system would run (lib/open-guard.ts, or off
+    // Windows its executable bit with a program's start or no extension:
+    // `_wvRunsAsProgram`) is refused and never asked about -- also once
+    // remembered; a missing file, a Cancel and a failed launch each
+    // say so. Where the system has a handler (Windows, macOS, a desktop that
+    // sets one) nothing changes: Zotero.launchURL and its prompt.
+    // Guard: test/file-links.spec.js.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    /** The path on this computer a file: URL names, or null (no file: URL, a
+     *  file on another computer, or no path Gecko can make of it). */
+    _wvLocalFilePath(url: string): string | null {
+        try {
+            const s = String(url || "").trim();
+            if (!/^file:/i.test(s) || wvRemoteFileHost(s) !== null) return null;
+            const f: any = Services.io.newURI(s, null, null)
+                .QueryInterface(Components.interfaces.nsIFileURL).file;
+            return f && f.path ? String(f.path) : null;
+        } catch (e) { return null; }
+    },
+
+    /** Whether a local file link may open at all: Links and Relations, App
+     *  links and the file scheme -- what makes it a link in the first place. */
+    _wvLocalFileLinksOn(): boolean {
+        try {
+            if (!(this as any)._getEnableLinksAndRelations()) return false;
+            return this._wvAppSchemeEnabled("file");
+        } catch (e) { return false; }
+    },
+
+    /** The local file links the user opened after the question (their
+     *  paths), oldest first. */
+    _wvLocalFileLinksList(): string[] {
+        try {
+            const raw = String(Zotero.Prefs.get("weavero.localFileLinksOpened") || "");
+            if (!raw) return [];
+            const a = JSON.parse(raw);
+            return Array.isArray(a) ? a.filter((k: any) => typeof k === "string" && k) : [];
+        } catch (e) { return []; }
+    },
+
+    /** Remember the local file link `path` (the oldest dropped past the cap). */
+    _wvLocalFileLinksRemember(path: string) {
+        try {
+            const list = this._wvLocalFileLinksList().filter((k: string) => k !== path);
+            list.push(path);
+            while (list.length > WV_REMOTE_FILE_LINKS_MAX) list.shift();
+            Zotero.Prefs.set("weavero.localFileLinksOpened", JSON.stringify(list));
+        } catch (e) { Zotero.debug("[Weavero] local file links: remember err: " + e); }
+    },
+
+    /** A click on a file:// link to a file on this computer that the system
+     *  has no handler for (`_launchURL`, after Zotero.launchURL threw). Async:
+     *  the program check reads the file's first bytes. */
+    async _wvOpenLocalFileLink(url: string): Promise<void> {
+        const refuse = (id: string, name: string) => {
+            try { (this as any)._wvShowLinkRefused(wvStr(id, { name })); } catch (e) {}
+        };
+        try {
+            const path = this._wvLocalFilePath(url);
+            if (!path) {
+                refuse("weavero-misc-link-local-file-failed", String(url).slice(0, 200));
+                return;
+            }
+            if (!this._wvLocalFileLinksOn()) {
+                refuse("weavero-misc-link-local-file-not-opened", path);
+                return;
+            }
+            if (wvIsRunnableFile(path) || await this._wvRunsAsProgram(path)) {
+                refuse("weavero-misc-link-refused-runnable", path);
+                return;
+            }
+            let exists = false;
+            try { exists = !!Zotero.File.pathToFile(path).exists(); } catch (e) {}
+            if (!exists) {
+                refuse("weavero-misc-link-local-file-missing", path);
+                return;
+            }
+            if (!this._wvLocalFileLinksList().includes(path)) {
+                // The one question of this click: the launch below opens the
+                // file, never the link (no Gecko prompt after it).
+                if (!this._wvAskOpenLocalFile(null, path)) {
+                    refuse("weavero-misc-link-local-file-not-opened", path);
+                    return;
+                }
+                this._wvLocalFileLinksRemember(path);
+            }
+            if (!this._wvLaunchLocalFile(path)) refuse("weavero-misc-link-local-file-failed", path);
+        }
+        catch (e) { Zotero.debug("[Weavero] _wvOpenLocalFileLink err: " + e); }
+    },
+
+    /** The question before a local file link opens the first time: Open or
+     *  Cancel, Cancel the default. True: Open. `_wvPromptOverride` is the
+     *  guard spec's stand-in for Services.prompt (test/file-links.spec.js). */
+    _wvAskOpenLocalFile(win: any, path: string): boolean {
+        try {
+            const w = (win && win.document) ? win : Zotero.getMainWindow();
+            const ps: any = (this as any)._wvPromptOverride || Services.prompt;
+            const flags = ps.BUTTON_POS_0 * ps.BUTTON_TITLE_IS_STRING
+                + ps.BUTTON_POS_1 * ps.BUTTON_TITLE_CANCEL
+                + ps.BUTTON_POS_1_DEFAULT;
+            return ps.confirmEx(w, wvStr("weavero-misc-open-local-file-title"),
+                wvStr("weavero-misc-open-local-file-message", { target: path }),
+                flags, wvStr("weavero-misc-open-local-file-button"), "", "", null, {}) === 0;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvAskOpenLocalFile err: " + e);
+            return false;
+        }
+    },
+
+    /** Open `path` as Zotero opens an attachment it cannot show:
+     *  Zotero.launchFile (nsIFile.launch -- on Linux the desktop's application
+     *  for the file's type --, then Zotero's fallback launcher). Never
+     *  Zotero.launchURL: no file-link handler is the reason we are here. */
+    _wvLaunchLocalFile(path: string): boolean {
+        try {
+            Zotero.launchFile(path);
+            return true;
+        } catch (e) { Zotero.debug("[Weavero] local file link: launch err: " + e); return false; }
     },
 
     /** Launch a NON-HTTP URL through the external protocol service WITH a
@@ -1552,7 +2034,7 @@ export const urlMethods = {
      *  takes effect for any scheme we don't manage. */
     _applyAppLinkConfirmPref() {
         try {
-            // App links through its getter: Links & Relations gates it, so
+            // App links through its getter: Links and Relations gates it, so
             // with that master off Firefox's prompt comes back for every
             // scheme (prefs.4; the raw read left it suppressed).
             const masterAppLinks = !!(this as any)._getEnableIconAppLinks();
@@ -1591,7 +2073,12 @@ export const urlMethods = {
                 let enabledThis = false;
                 try { enabledThis = !!Zotero.Prefs.get("weavero." + def.pref); }
                 catch (e) {}
-                const shouldSkip = masterAppLinks && skip && enabledThis;
+                // A scheme that always asks (file) is never switched to "don't
+                // ask": that switch is profile-wide and would also take the
+                // prompt off Zotero's own file-link opens. An earlier switch of
+                // Weavero's is given back below like any other.
+                const shouldSkip = masterAppLinks && skip && enabledThis
+                    && !WV_ALWAYS_ASK_SCHEMES.includes(def.name);
 
                 // ---- (1) warn-external pref --------------------------------
                 try {
@@ -1668,7 +2155,7 @@ export const urlMethods = {
             Zotero.debug("[Weavero] _wvAppLinkHandlersRestore err: " + e);
         }
     },
-};
+} satisfies ThisType<WvUrlThis>;
 
 /** `weavero.appLinkHandlersSkipped`: the schemes whose handler Weavero set to
  *  "don't ask" (comma-separated), so that only those are ever given back. */

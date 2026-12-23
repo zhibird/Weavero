@@ -29,7 +29,7 @@
        (parseXULToFragment) deletes every whitespace-only text node, and
        Fluent trims a message, so a plain space there renders as nothing.
      Guard: test/prefs-l10n.spec.js. -->
-<vbox class="main-section">
+<vbox class="main-section wv-pane">
 <!-- weavero.ftl into the Settings window, as Zotero's own panes link theirs
      (preferences_general.xhtml). Inside .main-section: a sibling of it would
      make the whole pane one search unit (above). The link goes when the pane
@@ -38,15 +38,27 @@
      shutdown unlinks the file from every window (_wvBlDestroy). -->
 <linkset><html:link rel="localization" href="weavero.ftl"/></linkset>
 <html:style>
-  /* Compact one-line descriptions under each control. */
+  /* Type at Zotero's Settings sizes (MJT 2026-12-04, measured in his Settings window:
+     Weavero's help text was 11.44 px at 72 % opacity in 108 places, its headings in
+     four styles). Zotero's description elements inherit the pane's size, 13 px,
+     in the text colour (--fill-primary, no opacity); its Settings h2 is 14 px / 600
+     (zotero.css and preferences.css, `groupbox > label > h2`). So: help text inherits
+     size and colour; a section's title 14 px / 600; every sub-heading one style, the
+     pane's size (13 px) / 600. Scoped to .wv-pane: a rule on `.main-section` would
+     reach Zotero's own panes in the same window. */
+  .wv-pane h2, .wv-pane h3 { font-size: 1em; font-weight: 600; }
+  .wv-pane .wv-tophead h2 { font-size: 14px; }
+  /* Descriptions under each control. */
   .wv-desc {
     margin: 0 0 5px;
     margin-inline-start: 24px;
-    opacity: 0.72;
-    font-size: 0.88em;
     line-height: 1.3;
   }
   .wv-desc:last-child { margin-bottom: 2px; }
+  /* A dropdown that is a block's own control (between its title and its description) starts on
+     the descriptions' text column, not 24 px left of it (MJT 2026-12-06, the Bookmarks layout
+     and the People button's place). */
+  .wv-block > menulist { margin-inline-start: 24px; }
   /* Search blocks (one setting each, see the markup note): a block's last
      description keeps the 5 px it had in the old single container; only a
      section's final block keeps the 2 px end. */
@@ -57,7 +69,6 @@
     margin: 2px 0 8px;
     margin-inline-start: 24px;
     padding: 5px 10px;
-    font-size: 0.88em;
     line-height: 1.3;
     border-inline-start: 3px solid rgba(220, 150, 0, 0.8);
     background: rgba(220, 150, 0, 0.08);
@@ -70,6 +81,17 @@
     }
   }
   .wv-mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+  /* "Your libraries" under the structure-data build: under the description, a
+     heading and one line per count, as Zotero's Index Statistics lists its counts. */
+  /* 5 px under the last line shown (1 + 4), whichever it is: a :last-child rule
+     reached only the estimate's line, hidden when on. The heading's rule
+     out-ranks ".wv-block h3" (0,1,1, later in the sheet), which held it at
+     9 / 4 px (code review 2026-12-04). */
+  .wv-sdt-stats { margin-inline-start: 24px; margin-bottom: 4px; }
+  .wv-sdt-stats[hidden] { display: none; }
+  .wv-block .wv-sdt-stats h3 { margin: 4px 0 3px; }
+  .wv-sdt-stats > .wv-desc { margin: 0 0 1px; }
+  .wv-sdt-btns { margin-inline-start: 24px; gap: 6px; }
   /* Let the explanatory text be selected and copied — chrome prefs panes are
      non-selectable by default, so force it on our text. Also the checkbox /
      radio LABELS (native XUL renders them as `.checkbox-label` / `.radio-label`
@@ -101,7 +123,7 @@
   /* Master toggle pinned to the RIGHT end of the header (distinct from the
      blue per-feature checkboxes). */
   .wv-tophead checkbox { margin: 0; margin-inline-start: auto; flex: 0 0 auto; accent-color: rgb(56, 161, 96); }
-  .wv-tophead h2 { margin: 0; font-size: 1.18em; font-weight: 800; cursor: pointer; }
+  .wv-tophead h2 { margin: 0; cursor: pointer; }
   /* Collapse arrow in each section header (prefs.js inserts it). Collapsing a
      section hides its master card, content and gated sub-sections, leaving
      just the header. A search adds .wv-searching to the pane, which overrides
@@ -119,7 +141,7 @@
   .wv-top.wv-collapsed .wv-collapse-arrow { transform: rotate(0); }
   .main-section:not(.wv-searching) .wv-top.wv-collapsed > :not(.wv-tophead),
   .main-section:not(.wv-searching) .wv-collapsed-sib { display: none; }
-  .wv-subsec h2 { font-size: 1.0em; font-weight: 600; margin: 14px 0 6px; }
+  .wv-subsec h2 { margin: 14px 0 6px; }
   /* Blue sub-section header — the green section header (.wv-tophead) one level
      down: title left, master toggle pinned right, blue theme. Inset on the
      right (like the sub-section card below it) so it reads as a sub-level. */
@@ -133,11 +155,11 @@
     background: rgba(64, 128, 255, 0.16);
     border-radius: 5px;
   }
-  .wv-subhead h2 { margin: 0; font-size: 1.05em; font-weight: 700; }
+  .wv-subhead h2 { margin: 0; }
   .wv-subhead checkbox { margin: 0; margin-inline-start: auto; flex: 0 0 auto; accent-color: rgb(64, 128, 255); }
   /* In-group titles: 10 px above, 6 px below (MJT, 2026-09-21 -- the UA's
      13 / 13 read as too much). The label wrapper adds 1 / 2 of its own. */
-  .wv-children h3, .wv-subsec h3, .wv-block h3 { font-size: 1.0em; font-weight: 600; margin: 9px 0 4px; }
+  .wv-children h3, .wv-subsec h3, .wv-block h3 { margin: 9px 0 4px; }
   /* Dependent toggles under a sub-section's master toggle sit one level in,
      to read as lower-level than the sub-section header. */
   .wv-subsec .wv-children, .wv-subblock { margin-inline-start: 22px; }
@@ -147,7 +169,8 @@
   .wv-dep { margin-inline-start: 22px; }
   /* Grey-out: prefs.js toggles `.wv-disabled` on a container when its
      governing master pref is off — a section's own .wv-children[data-master]
-     or a whole [data-gated-by] sub-section (the Extras sub-sections). */
+     or a whole [data-gated-by] sub-section (the Extras sub-sections) -- not one
+     marked [data-wv-no-grey] (Remove Built Data). */
   .wv-disabled {
     opacity: 0.4;
     pointer-events: none;
@@ -176,7 +199,7 @@
     display: flex; flex-direction: row; flex-wrap: wrap;
     align-items: center; gap: 4px 16px; margin: 4px 0 6px;
   }
-  .wv-show-row .wv-show-label { opacity: 0.72; font-size: 0.9em; margin-inline-end: 2px; }
+  .wv-show-row .wv-show-label { margin-inline-end: 2px; }
   .wv-show-row checkbox { margin: 0; }
   /* Reader annotations pane: the six type boxes as two rows of three under
      their own h3 title (MJT, 2026-09-21: a column of six under a description
@@ -185,7 +208,12 @@
     display: flex; flex-direction: row; flex-wrap: wrap;
     align-items: center; margin: 2px 0 4px;
   }
-  .wv-anntypes-row checkbox { flex: 0 0 33%; margin: 0; }
+  /* A long label takes the room it needs, the next box moves down (fr "Annotations manuscrites" wrapped
+     in its third, l10n-fit audit 2026-11-26). */
+  .wv-anntypes-row checkbox { flex: 1 0 auto; min-width: 33%; margin: 0; }
+  /* The collections funnel's default: the libraries it leaves out, and their Reset. */
+  .wv-cf-def-libs-row { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 2px 0 4px; }
+  .wv-cf-def-libs-row .wv-desc { margin: 0; }
   /* "Where a bookmarked collection appears": the description and the three
      choices sit indented under their title, so they read as one group
      (MJT 2026-09-25). */
@@ -199,7 +227,7 @@
   .wv-okey-row { display: contents; }
   .wv-okey-input { font: inherit; padding: 2px 6px; cursor: pointer; }
   .wv-okey-input:focus { outline: 2px solid var(--color-accent-primary, AccentColor); }
-  .wv-okey-msg { font-size: 0.9em; color: var(--fill-secondary, GrayText); }
+  .wv-okey-msg { }
   .wv-okey-msg.wv-okey-bad { color: var(--accent-red, #d70022); }
   .wv-bm-colscroll-block > .wv-desc,
   .wv-bm-colscroll-block > radiogroup { margin-inline-start: 18px; }
@@ -225,7 +253,7 @@
   .wv-apply-row checkbox { margin: 0; }
   .wv-apply-label {
     flex: 0 0 auto; min-width: 68px;
-    opacity: 0.72; font-weight: 600; font-size: 0.92em;
+    font-weight: 600;
   }
   /* Colour-code the link-type toggles to match how Weavero renders them
      (URL blue / Zotero brown / app violet). These checkboxes drop
@@ -255,8 +283,6 @@
   }
   .wv-master-card .wv-master-desc {
     margin: 0 0 7px;
-    font-size: 0.9em;
-    opacity: 0.92;
     line-height: 1.35;
   }
   /* A warning note integrated inside a master card (between the explanation
@@ -314,8 +340,8 @@
   }
   details.wv-collapsible[open] > summary.wv-sec-summary::before { transform: rotate(90deg); }
   /* App link schemes / Debug headers match the plain sub-headers (Display
-     mode etc.): 1.0em / 600, not the larger UA h2 default. */
-  summary.wv-sec-summary > h2 { margin: 0; font-size: 1.0em; font-weight: 600; }
+     mode etc.): the .wv-pane heading rule above. */
+  summary.wv-sec-summary > h2 { margin: 0; }
   /* Open, the header keeps the same 6 px below it as those sub-headers: the
      first line sat flush against it (MJT, 2026-09-21). */
   details.wv-collapsible[open] > summary.wv-sec-summary { margin-bottom: 6px; }
@@ -335,6 +361,14 @@
     background: var(--material-background, Canvas);
     border-bottom: 1px solid rgba(127, 127, 127, 0.35);
   }
+  /* A jump stops under the strip, not behind it (prefs.js keeps its height in
+     --wv-nav-h): the strip's tabs land on a section's header, Zotero's own
+     scrollTo on any block. */
+  .wv-pane > groupbox, .wv-pane > .wv-block, .wv-tophead { scroll-margin-top: calc(var(--wv-nav-h, 0px) + 8px); }
+  /* Room under the last sections, made by a click on their tab (prefs.js). A
+     pseudo-element: an element here would be one more search block, and the
+     pane's own padding would push the sticky strip away. */
+  .wv-pane::after { content: ""; flex: 0 0 var(--wv-nav-room, 0px); }
   .wv-nav-tab {
     appearance: none;
     -moz-appearance: none;
@@ -375,6 +409,29 @@
     border-color: rgba(127, 127, 127, 0.75);
   }
   .wv-links { margin: 4px 0 0; }
+  /* Backups (prefs/index.ts bindBackups). Every element the script shows and
+     hides goes by `hidden`: a display rule here keeps its [hidden] twin. */
+  .wv-bk-warn { color: #b3261e; opacity: 1; }
+  @media (prefers-color-scheme: dark) { .wv-bk-warn { color: #ff8a80; } }
+  .wv-bk-btns { gap: 6px; flex-wrap: wrap; margin: 4px 0 4px; margin-inline-start: 24px; }
+  .wv-bk-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .wv-bk-panel {
+    margin: 6px 0 4px;
+    margin-inline-start: 24px;
+    padding: 8px 10px;
+    border: 1px solid rgba(127, 127, 127, 0.35);
+    border-radius: 5px;
+  }
+  .wv-bk-head { margin: 0 0 6px; user-select: text; -moz-user-select: text; }
+  .wv-bk-list { display: block; width: 100%; box-sizing: border-box; font: inherit; }
+  .wv-bk-list[hidden] { display: none; }
+  .wv-bk-opts { gap: 12px; margin-top: 6px; }
+  .wv-bk-preview { margin: 6px 0 0; padding-inline-start: 18px; user-select: text; -moz-user-select: text; }
+  .wv-bk-preview:empty { display: none; }
+  #wv-bk-status:empty { display: none; }
+  /* Updates (the beta channel): the box and Check Now on one row, as the mockup's U1. */
+  .wv-upd-row { gap: 12px; }
+  .wv-upd-hide { display: none !important; }
 </html:style>
 
   <html:div class="wv-nav" no-highlight="true">
@@ -382,7 +439,11 @@
     <html:button type="button" class="wv-nav-tab" data-target="wv-sec-filters"><html:span data-l10n-id="weavero-pref-nav-filters"/></html:button>
     <html:button type="button" class="wv-nav-tab" data-target="wv-sec-bookmarks"><html:span data-l10n-id="weavero-pref-nav-bookmarks"/></html:button>
     <html:button type="button" class="wv-nav-tab" data-target="wv-sec-tabswindows"><html:span data-l10n-id="weavero-pref-nav-tabs"/></html:button>
+    <html:button type="button" class="wv-nav-tab" data-target="wv-sec-feeds"><html:span data-l10n-id="weavero-pref-nav-feeds"/></html:button>
+    <html:button type="button" class="wv-nav-tab" data-target="wv-sec-people"><html:span data-l10n-id="weavero-pref-nav-people"/></html:button>
     <html:button type="button" class="wv-nav-tab" data-target="wv-sec-extras"><html:span data-l10n-id="weavero-pref-nav-extras"/></html:button>
+    <html:button type="button" class="wv-nav-tab" data-target="wv-sec-backups"><html:span data-l10n-id="weavero-pref-nav-backups"/></html:button>
+    <html:button type="button" class="wv-nav-tab" data-target="wv-sec-updates"><html:span data-l10n-id="weavero-pref-nav-updates"/></html:button>
   </html:div>
 
   <html:p class="wv-desc" style="margin-inline-start:0" data-l10n-id="weavero-pref-intro"/>
@@ -458,6 +519,14 @@
           <checkbox data-l10n-id="weavero-pref-links-scheme-vscode" native="true" preference="extensions.zotero.weavero.enableVscodeScheme"/>
           <checkbox data-l10n-id="weavero-pref-links-scheme-zoom" native="true" preference="extensions.zotero.weavero.enableZoomScheme"/>
         </html:div>
+        <!-- file:// links to another computer (a network share): off, refused;
+             on, each link asks once (url.ts _wvOpenRemoteFileLink). A
+             dependent row of the file:// scheme above (greys with it). -->
+        <vbox class="wv-dep" data-gated-by="enableFileScheme">
+          <checkbox data-l10n-id="weavero-pref-links-remote-file" native="true"
+            preference="extensions.zotero.weavero.remoteFileLinks"/>
+          <html:p class="wv-desc" data-l10n-id="weavero-pref-links-remote-file-desc"/>
+        </vbox>
       </html:details>
 
   <vbox class="wv-block" data-gated-by="enableLinksAndRelations" data-wv-in="links">
@@ -567,6 +636,114 @@
       <checkbox data-l10n-id="weavero-pref-relations-children-scope" native="true"
         preference="extensions.zotero.weavero.enableTagsRelatedScope"/>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-children-scope-desc"/>
+  </vbox>
+  <vbox class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations" data-wv-in="links relations">
+      <checkbox data-l10n-id="weavero-pref-relations-references" native="true"
+        preference="extensions.zotero.weavero.enableReferences"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-desc"/>
+  </vbox>
+  <vbox class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <checkbox data-l10n-id="weavero-pref-relations-references-marks" native="true"
+        preference="extensions.zotero.weavero.referencesBibliographyMarks"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-marks-desc"/>
+    </vbox>
+  </vbox>
+  <vbox class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <checkbox data-l10n-id="weavero-pref-relations-references-section" native="true"
+        preference="extensions.zotero.weavero.referencesSection"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-section-desc"/>
+    </vbox>
+  </vbox>
+  <!-- The reference card's open buttons (DEC-55, MJT 2026-12-17 13:22: "options in the settings to
+       choose which of the 6 open options to show. All by default"): five ticks (the sixth, View in
+       Library, is the card's library button, always there) as ONE row, the Links section's
+       "Show:" row (.wv-show-row): one search block, one line, beside References' other parts
+       (the section is over DEC-29's 520 px already; work/decisions.md). Never greyed
+       (data-wv-no-grey, as Remove Built Data): the Feeds card is the same card and keeps its
+       buttons whatever Links and relations' switches say (review of card138, F1, 2026-12-17);
+       data-gated-by stays for the section's fold and the search. -->
+  <vbox id="wv-refs-card-buttons-block" class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-no-grey="true" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <html:div class="wv-show-row">
+        <html:span class="wv-show-label" data-l10n-id="weavero-pref-relations-references-card-buttons"/>
+        <checkbox data-l10n-id="weavero-pref-relations-references-card-tab" native="true"
+          preference="extensions.zotero.weavero.referencesCardTab"/>
+        <checkbox data-l10n-id="weavero-pref-relations-references-card-split" native="true"
+          preference="extensions.zotero.weavero.referencesCardSplit"/>
+        <checkbox data-l10n-id="weavero-pref-relations-references-card-window" native="true"
+          preference="extensions.zotero.weavero.referencesCardWindow"/>
+        <checkbox data-l10n-id="weavero-pref-relations-references-card-online" native="true"
+          preference="extensions.zotero.weavero.referencesCardOnline"/>
+        <checkbox data-l10n-id="weavero-pref-relations-references-card-external" native="true"
+          preference="extensions.zotero.weavero.referencesCardExternal"/>
+      </html:div>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-card-buttons-desc"/>
+    </vbox>
+  </vbox>
+  <vbox class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <checkbox data-l10n-id="weavero-pref-relations-references-citedby" native="true"
+        preference="extensions.zotero.weavero.referencesCitedBy"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-citedby-desc"/>
+    </vbox>
+  </vbox>
+  <!-- Build Zotero's structure data for all PDFs (modules/sdt-build.ts, citations M5):
+       no `preference=`, since turning it on first shows the costs (prefs/index.ts
+       bindSdtBuild); hidden where Zotero has no Zotero.SDT.ensure. -->
+  <vbox id="wv-sdt-build-block" class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <checkbox id="wv-sdt-build" data-l10n-id="weavero-pref-relations-references-sdt-build" native="true"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-sdt-build-desc"/>
+      <!-- "Your libraries" (MJT 2026-12-04, Zotero's Index Statistics model:
+           preferences_advanced.xhtml #fulltext-stats: its status line, then one
+           "label: count" line each). On: every PDF in exactly one line, and the disk
+           its structure data takes; off: what building them would take for THIS
+           library. Lines shown and filled by prefs/index.ts bindSdtBuild from the
+           plugin's _wvSbStatsL10n; counted once the block is in view. -->
+      <html:div id="wv-sdt-stats" class="wv-sdt-stats" hidden="true">
+        <label><html:h3 data-l10n-id="weavero-sdt-stats-title"/></label>
+        <html:p id="wv-sdt-build-status" class="wv-desc" data-l10n-id="weavero-sdt-build-status-start" hidden="true"/>
+        <html:p id="wv-sdt-st-pdfs" class="wv-desc" data-l10n-id="weavero-sdt-stats-pdfs" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-built" class="wv-desc" data-l10n-id="weavero-sdt-stats-built" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-failed" class="wv-desc" data-l10n-id="weavero-sdt-stats-failed" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-other" class="wv-desc" data-l10n-id="weavero-sdt-stats-other" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-todo" class="wv-desc" data-l10n-id="weavero-sdt-stats-todo" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-disk" class="wv-desc" data-l10n-id="weavero-sdt-stats-disk" data-l10n-args='{"size":""}' hidden="true"/>
+        <html:p id="wv-sdt-st-missing" class="wv-desc" data-l10n-id="weavero-sdt-stats-missing" data-l10n-args='{"n":0}' hidden="true"/>
+        <html:p id="wv-sdt-st-time" class="wv-desc" data-l10n-id="weavero-sdt-stats-time" data-l10n-args='{"time":""}' hidden="true"/>
+        <html:p id="wv-sdt-st-space" class="wv-desc" data-l10n-id="weavero-sdt-stats-space" data-l10n-args='{"size":""}' hidden="true"/>
+      </html:div>
+      <hbox id="wv-sdt-build-btns" class="wv-sdt-btns" align="center" hidden="true">
+        <html:button type="button" id="wv-sdt-build-pause" data-l10n-id="weavero-sdt-build-pause"/>
+        <html:button type="button" id="wv-sdt-build-stop" data-l10n-id="weavero-sdt-build-stop"/>
+        <html:button type="button" id="wv-sdt-build-details" data-l10n-id="weavero-sdt-build-details"/>
+      </hbox>
+    </vbox>
+  </vbox>
+  <!-- Remove Built Data (modules/sdt-build.ts, MJT 2026-11-24): what the built data
+       takes, measured once the block is in view, and a button that asks, then removes it
+       (prefs/index.ts bindSdtClean). Its own search block (rules/prefs-html.md), right
+       after the build option; shown where the build option is not (Zotero without
+       Zotero.SDT.ensure): the Cited by index is built there too. Never greyed
+       (data-wv-no-grey, MJT 2026-12-03): with References or Relations off the built
+       data is still on disk, and this is the way to remove it (before an uninstall
+       too, which removes nothing); the button is off only while there is nothing to
+       remove. data-gated-by stays for the section's fold. -->
+  <vbox id="wv-sdt-clean-block" class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations enableReferences" data-wv-no-grey="true" data-wv-in="links relations">
+    <vbox class="wv-dep">
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-relations-references-sdt-clean-desc"/>
+      <html:p id="wv-sdt-clean-size" class="wv-desc" data-l10n-id="weavero-sdt-clean-measuring" hidden="true"/>
+      <hbox align="center">
+        <html:button type="button" id="wv-sdt-clean" data-l10n-id="weavero-sdt-clean-button"/>
+      </hbox>
+      <html:p id="wv-sdt-clean-result" class="wv-desc" data-l10n-id="weavero-sdt-clean-measuring" hidden="true"/>
+      <!-- Cited by paused for the free space, or writes of its index that failed
+           (cited-by.ts _wvCbDiskNoteL10n; code review safety-5): Backups' warning
+           line style (.wv-bk-warn). -->
+      <html:p id="wv-cb-disk-note" class="wv-desc wv-bk-warn" data-l10n-id="weavero-citedby-low-disk" hidden="true"/>
+    </vbox>
   </vbox>
   <vbox class="wv-block wv-subblock" data-gated-by="enableLinksAndRelations enableRelations" data-wv-in="links relations">
       <checkbox data-l10n-id="weavero-pref-relations-open-related" native="true"
@@ -697,7 +874,7 @@
         preference="extensions.zotero.weavero.enableTabsAndWindows"/>
     </html:div>
     <html:div class="wv-master-card">
-      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-tabs-desc"/>
+      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-tabs-desc" data-wv-native-l10n="weavero-pref-tabs-desc-native"/>
     </html:div>
   </groupbox>
   <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
@@ -709,6 +886,7 @@
       <checkbox data-l10n-id="weavero-pref-tabs-split-view" native="true"
         preference="extensions.zotero.weavero.enableSplitView"/>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-split-view-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-split-dock-desc"/>
   </vbox>
   <vbox class="wv-block wv-subblock" data-gated-by="enableTabsAndWindows enableSplitView" data-wv-in="tabs">
       <checkbox data-l10n-id="weavero-pref-tabs-split-footer" native="true"
@@ -716,26 +894,41 @@
       <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-split-footer-desc"/>
   </vbox>
   <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
+      <checkbox data-l10n-id="weavero-pref-tabs-library-pin-name" native="true"
+        preference="extensions.zotero.weavero.pinnedLibraryTabName"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-library-pin-name-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
       <checkbox data-l10n-id="weavero-pref-tabs-sessions" native="true"
         preference="extensions.zotero.weavero.enableTabSessions"/>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-sessions-desc"/>
   </vbox>
+  <vbox class="wv-block wv-subblock" data-gated-by="enableTabsAndWindows enableTabSessions" data-wv-in="tabs">
+      <checkbox data-l10n-id="weavero-pref-tabs-session-bm-confirm" native="true"
+        preference="extensions.zotero.weavero.sessionBookmarkConfirm"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-session-bm-confirm-desc"/>
+  </vbox>
   <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs" data-wv-platform="win">
       <checkbox data-l10n-id="weavero-pref-tabs-window-icons" native="true"
         preference="extensions.zotero.weavero.windowIcons"/>
-      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-window-icons-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-window-icons-desc" data-wv-native-l10n="weavero-pref-tabs-window-icons-desc-native"/>
       <html:p class="wv-desc wv-platform-note" hidden="true" data-l10n-id="weavero-pref-tabs-windows-only"/>
   </vbox>
   <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs" data-wv-platform="win">
       <checkbox data-l10n-id="weavero-pref-tabs-taskbar-buttons" native="true"
         preference="extensions.zotero.weavero.separateTaskbarButtons"/>
-      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-taskbar-buttons-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-taskbar-buttons-desc" data-wv-native-l10n="weavero-pref-tabs-taskbar-buttons-desc-native"/>
       <html:p class="wv-desc wv-platform-note" hidden="true" data-l10n-id="weavero-pref-tabs-windows-only"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
+      <checkbox data-l10n-id="weavero-pref-tabs-progress-window" native="true"
+        preference="extensions.zotero.weavero.progressWindowButtons"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-progress-window-desc"/>
   </vbox>
   <vbox class="wv-block" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
       <checkbox data-l10n-id="weavero-pref-tabs-title-glyphs" native="true"
         preference="extensions.zotero.weavero.windowTitleGlyphs"/>
-      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-title-glyphs-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-tabs-title-glyphs-desc" data-wv-native-l10n="weavero-pref-tabs-title-glyphs-desc-native"/>
   </vbox>
   <vbox class="wv-block wv-block-end" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
       <label><html:h3 data-l10n-id="weavero-pref-tabs-window-name-title"/></label>
@@ -763,9 +956,9 @@
         <html:span class="wv-apply-label" data-l10n-id="weavero-pref-titlebar-apply"/>
         <checkbox data-l10n-id="weavero-pref-titlebar-main" native="true"
           preference="extensions.zotero.weavero.compactTitleBarMain"/>
-        <checkbox data-l10n-id="weavero-pref-titlebar-reader" native="true"
+        <checkbox data-l10n-id="weavero-pref-titlebar-reader" native="true" data-wv-native-off="true"
           preference="extensions.zotero.weavero.compactTitleBarReader"/>
-        <checkbox data-l10n-id="weavero-pref-titlebar-note" native="true"
+        <checkbox data-l10n-id="weavero-pref-titlebar-note" native="true" data-wv-native-off="true"
           preference="extensions.zotero.weavero.compactTitleBarNote"/>
         <checkbox data-l10n-id="weavero-pref-titlebar-plugins-manager" native="true"
           preference="extensions.zotero.weavero.compactTitleBarPluginsManager"/>
@@ -773,7 +966,7 @@
   </vbox>
   <!-- It needs the reader window's title bar replaced (the code checks the
        "Reader window" tick too): greyed with it (prefs.4, MJT 2026-10-17). -->
-  <vbox class="wv-block wv-subblock wv-block-end" data-gated-by="enableTabsAndWindows compactTitleBar compactTitleBarReader" data-wv-in="tabs titlebar">
+  <vbox class="wv-block wv-subblock wv-block-end" data-gated-by="enableTabsAndWindows compactTitleBar compactTitleBarReader" data-wv-in="tabs titlebar" data-wv-native-off="true">
       <checkbox data-l10n-id="weavero-pref-titlebar-note-deck" native="true"
         preference="extensions.zotero.weavero.noteOpenInDeckWindow"/>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-titlebar-note-deck-desc"/>
@@ -807,11 +1000,124 @@
   </vbox>
 
   <!-- ============================ Item Pane in Separate Reader Windows -->
-  <groupbox class="wv-subsec" data-gated-by="enableTabsAndWindows" data-wv-in="tabs">
+  <!-- Reader windows: none on a Zotero with its own windows (data-wv-native-off). -->
+  <groupbox class="wv-subsec" data-gated-by="enableTabsAndWindows" data-wv-in="tabs" data-wv-native-off="true">
     <label><html:h2 data-l10n-id="weavero-pref-reader-pane-title"/></label>    <checkbox data-l10n-id="weavero-pref-reader-pane-enable" native="true"
       preference="extensions.zotero.weavero.readerItemPane"/>
     <html:p class="wv-desc" data-l10n-id="weavero-pref-reader-pane-desc"/>
   </groupbox>
+
+  <!-- ============================ Feeds (modules/feeds.ts). The lists live in
+       <data dir>/weavero/feeds/settings.json, not in prefs: prefs.js binds
+       the text areas through the plugin (_wvFdSettingsGet / _wvFdSettingsSet). -->
+  <groupbox id="wv-sec-feeds" class="wv-top wv-head" data-wv-head="feeds">
+    <html:div class="wv-tophead">
+      <html:h2 data-l10n-id="weavero-pref-feeds-title"/>
+      <checkbox data-l10n-id="weavero-pref-feeds-enable" native="true"
+        preference="extensions.zotero.weavero.enableFeeds"/>
+    </html:div>
+    <html:div class="wv-master-card">
+      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-feeds-desc"/>
+    </html:div>
+  </groupbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-names-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-names-desc"/>
+      <html:textarea id="wv-fd-names" class="wv-fd-list" rows="2" spellcheck="false" style="width: 100%; box-sizing: border-box; font: inherit; min-height: 2.6em;"/>
+      <html:div id="wv-fd-names-count" class="wv-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-followed-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-followed-desc"/>
+      <html:textarea id="wv-fd-followed" class="wv-fd-list" rows="4" spellcheck="false" style="width: 100%; box-sizing: border-box; font: inherit; min-height: 4.6em;"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-alerts-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-alerts-desc"/>
+      <html:textarea id="wv-fd-alerts" class="wv-fd-list" rows="3" spellcheck="false" style="width: 100%; box-sizing: border-box; font: inherit; min-height: 3.6em;"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <checkbox data-l10n-id="weavero-pref-feeds-journals" native="true"
+        preference="extensions.zotero.weavero.feedsJournals"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-journals-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-watched-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-watched-desc"/>
+      <html:textarea id="wv-fd-watched" class="wv-fd-list" rows="2" spellcheck="false" style="width: 100%; box-sizing: border-box; font: inherit; min-height: 2.6em;"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-cited-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-cited-desc"/>
+      <html:textarea id="wv-fd-cited" class="wv-fd-list" rows="2" spellcheck="false" style="width: 100%; box-sizing: border-box; font: inherit; min-height: 2.6em;"/>
+  </vbox>
+  <vbox class="wv-block wv-block-end" data-gated-by="enableFeeds" data-wv-in="feeds">
+      <label><html:h3 data-l10n-id="weavero-pref-feeds-export-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-feeds-export-desc"/>
+      <hbox align="center" style="gap: 6px;">
+        <html:button type="button" id="wv-fd-export" class="wv-fd-btn" data-l10n-id="weavero-pref-feeds-export"/>
+        <html:button type="button" id="wv-fd-export-as" class="wv-fd-btn" data-l10n-id="weavero-pref-feeds-export-as"/>
+        <html:button type="button" id="wv-fd-import" class="wv-fd-btn" data-l10n-id="weavero-pref-feeds-import"/>
+      </hbox>
+      <html:div id="wv-fd-status" class="wv-desc"/>
+  </vbox>
+
+  <!-- ============================ Researchers (modules/people.ts; shown as
+       "Researchers" since 2026-11-23, internal names stay "people"). The
+       records are in weavero/people.json, never in a library, not prefs. -->
+  <groupbox id="wv-sec-people" class="wv-top wv-head" data-wv-head="people">
+    <html:div class="wv-tophead">
+      <html:h2 data-l10n-id="weavero-pref-people-title"/>
+      <checkbox data-l10n-id="weavero-pref-people-enable" native="true"
+        preference="extensions.zotero.weavero.enablePeople"/>
+    </html:div>
+    <html:div class="wv-master-card">
+      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-people-desc"/>
+    </html:div>
+  </groupbox>
+  <!-- The Researchers button in the collections pane's toolbar (people-toolbar.ts,
+       MJT 2026-11-27); its right-click hides it, this box brings it back. -->
+  <vbox class="wv-block" data-gated-by="enablePeople" data-wv-in="people">
+      <checkbox data-l10n-id="weavero-pref-people-toolbar-button" native="true"
+        preference="extensions.zotero.weavero.peopleToolbarButton"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-people-toolbar-button-desc"/>
+  </vbox>
+  <!-- How each place of the tab writes a researcher's name (people3, MJT
+       2026-11-24: "Last, First" by default everywhere, "offer display options
+       to change them all separately"): weavero.people.names.<place>, bound by
+       prefs/index.ts bindCharRadio. -->
+  <vbox class="wv-block" data-gated-by="enablePeople" data-wv-head="people-names" data-wv-in="people">
+      <label><html:h3 data-l10n-id="weavero-pref-people-names-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-people-names-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enablePeople" data-wv-in="people people-names">
+      <label data-l10n-id="weavero-pref-people-names-list"/>
+      <radiogroup id="wv-pp-names-list" orient="horizontal" class="wv-mode-row">
+        <radio data-l10n-id="weavero-pref-people-names-last" value="last"/>
+        <radio data-l10n-id="weavero-pref-people-names-first" value="first"/>
+      </radiogroup>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enablePeople" data-wv-in="people people-names">
+      <label data-l10n-id="weavero-pref-people-names-heading"/>
+      <radiogroup id="wv-pp-names-title" orient="horizontal" class="wv-mode-row">
+        <radio data-l10n-id="weavero-pref-people-names-last" value="last"/>
+        <radio data-l10n-id="weavero-pref-people-names-first" value="first"/>
+      </radiogroup>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enablePeople" data-wv-in="people people-names">
+      <label data-l10n-id="weavero-pref-people-names-links"/>
+      <radiogroup id="wv-pp-names-links" orient="horizontal" class="wv-mode-row">
+        <radio data-l10n-id="weavero-pref-people-names-last" value="last"/>
+        <radio data-l10n-id="weavero-pref-people-names-first" value="first"/>
+      </radiogroup>
+  </vbox>
+  <vbox class="wv-block wv-block-end" data-gated-by="enablePeople" data-wv-in="people people-names">
+      <label data-l10n-id="weavero-pref-people-names-tree"/>
+      <radiogroup id="wv-pp-names-tree" orient="horizontal" class="wv-mode-row">
+        <radio data-l10n-id="weavero-pref-people-names-last" value="last"/>
+        <radio data-l10n-id="weavero-pref-people-names-first" value="first"/>
+      </radiogroup>
+  </vbox>
 
   <!-- ============================ Visual extras -->
   <groupbox id="wv-sec-extras" class="wv-top wv-head" data-wv-head="extras">
@@ -898,7 +1204,7 @@
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-tabs">
       <checkbox data-l10n-id="weavero-pref-itemslist-layout-menu" native="true"
         preference="extensions.zotero.weavero.readerLayoutMenu"/>
-      <html:p class="wv-desc" data-l10n-id="weavero-pref-itemslist-layout-menu-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-itemslist-layout-menu-desc" data-wv-native-l10n="weavero-pref-itemslist-layout-menu-desc-native"/>
   </vbox>
 
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-head="x-collections" data-wv-in="extras">
@@ -918,7 +1224,7 @@
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
       <checkbox data-l10n-id="weavero-pref-collections-no-collapse" native="true"
         preference="extensions.zotero.weavero.paneDragNoCollapse"/>
-      <html:p class="wv-desc" data-l10n-id="weavero-pref-collections-no-collapse-desc"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-collections-no-collapse-desc" data-wv-native-l10n="weavero-pref-collections-no-collapse-desc-native"/>
   </vbox>
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
       <checkbox data-l10n-id="weavero-pref-collections-sticky-parents" native="true"
@@ -927,6 +1233,87 @@
         <html:label><html:span data-l10n-id="weavero-pref-collections-sticky-lead"/>&#160;<html:input id="wv-coll-sticky-max" type="number" min="1" max="10" step="1" style="width:4em"/>&#160;<html:span id="wv-coll-sticky-unit" data-l10n-id="weavero-pref-collections-sticky-unit" data-l10n-args='{"count":7}'/></html:label>
       </html:div>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-collections-sticky-parents-desc"/>
+  </vbox>
+  <!-- Folders for saved searches, kept by Weavero (search-folders.ts, 2026-11-27): a trial,
+       on in pre-release builds (prefs-table.ts devOnly). -->
+  <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
+      <checkbox data-l10n-id="weavero-pref-collections-search-folders" native="true"
+        preference="extensions.zotero.weavero.collectionsSearchFolders"/>
+      <vbox class="wv-dep" data-gated-by="collectionsSearchFolders">
+        <checkbox data-l10n-id="weavero-pref-collections-search-folders-names" native="true"
+          preference="extensions.zotero.weavero.collectionsSearchFoldersNames"/>
+      </vbox>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-collections-search-folders-desc"/>
+  </vbox>
+  <!-- TRIAL (MJT 2026-12-05, bookmarks-layouts plan, APPROVED block): which bookmarks layout the
+       collections pane shows, in every window at once (bm-layouts.ts WV_BM_LAYOUTS; Tabs the
+       default and first, MJT 2026-12-06). To go once MJT has picked. With Extras off, the v1.2.5
+       layout whatever the choice (bm-layouts.ts _wvBmLayout), so the block is gated by it too. -->
+  <vbox class="wv-block" data-gated-by="enableVisualExtras enableLibraryBookmarks enableBookmarks" data-wv-in="extras x-collections">
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-bm-layout"/>
+      <menulist id="wv-bm-layout" native="true"
+        preference="extensions.zotero.weavero.bookmarksLayout">
+        <menupopup>
+          <menuitem data-l10n-id="weavero-pref-bm-layout-button" value="button"/>
+          <menuitem data-l10n-id="weavero-pref-bm-layout-v125" value="v125"/>
+          <menuitem data-l10n-id="weavero-pref-bm-layout-tree" value="tree"/>
+        </menupopup>
+      </menulist>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-bm-layout-desc"/>
+  </vbox>
+  <!-- Layout D's Bookmarks Toolbar (row 1, left-pins.ts) shown, ONE setting for every window
+       (MJT 2026-12-07, "Menu + Settings"): off, the layout "Button and Section" looks as in v1.2.5
+       (bm-layouts.ts _wvBmLayout). Row 1's right-click menu hides it, the Bookmarks dropdown shows it. -->
+  <vbox class="wv-block" data-gated-by="enableVisualExtras enableLibraryBookmarks enableBookmarks" data-wv-in="extras x-collections">
+      <checkbox data-l10n-id="weavero-pref-bm-toolbar-shown" native="true"
+        preference="extensions.zotero.weavero.bmToolbar.shown"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-bm-toolbar-shown-desc"/>
+  </vbox>
+  <!-- TRIAL (1.3.0-lefttabs.4): Zotero's feeds as a tab of the collections column
+       (feeds-tab.ts, work/feeds-tab-2026-12-05.md); on by default on every build since
+       2026-12-06, except in the "As in v1.2.5" layout, where it is off by default
+       (prefs-table.ts `layoutDef`, MJT 2026-12-06). This checkbox turns it on or off in EVERY
+       layout (MJT 2026-12-06, "Checkbox back in Settings": in v1.2.5's layout it is the only way);
+       the line that named the Tabs layout's right-click menu as a second path went with that
+       layout's place in Settings (b4rc.3, 2026-12-08). The box shows the pref, whose default follows the layout until
+       the user ticks or unticks it here or in that menu; that choice is then kept apart for every
+       layout and across restarts (prefs-table.ts `choice`, prefs/index.ts bindPrefChoices). -->
+
+  <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
+      <checkbox data-l10n-id="weavero-pref-left-tab-feeds" native="true"
+        preference="extensions.zotero.weavero.leftTabFeeds"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-left-tab-feeds-desc"/>
+  </vbox>
+  <!-- The funnel above the collections pane (coll-funnel.ts, 2026-11-27): a trial, on in
+       pre-release builds (prefs-table.ts devOnly). Its default under it: the "Shown by default"
+       boxes and the libraries it leaves out, in step with the funnel's Use as Default; a
+       section's box is greyed with its own trial too. -->
+  <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
+      <checkbox data-l10n-id="weavero-pref-collections-funnel" native="true"
+        preference="extensions.zotero.weavero.collectionsFunnel"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-collections-funnel-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="enableVisualExtras collectionsFunnel" data-wv-in="extras x-collections">
+      <vbox class="wv-dep">
+        <html:div class="wv-show-row">
+          <html:span class="wv-show-label" data-l10n-id="weavero-pref-collfunnel-defaults-title"/>
+          <checkbox data-l10n-id="weavero-pref-collfunnel-show-collections" native="true"
+            preference="extensions.zotero.weavero.collFunnelShowCollections"/>
+          <checkbox data-l10n-id="weavero-pref-collfunnel-show-searches" native="true"
+            preference="extensions.zotero.weavero.collFunnelShowSearches"/>
+          <checkbox data-l10n-id="weavero-pref-collfunnel-show-feeds" native="true"
+            preference="extensions.zotero.weavero.collFunnelShowFeeds"/>
+          <checkbox data-l10n-id="weavero-pref-collfunnel-show-special" native="true"
+            preference="extensions.zotero.weavero.collFunnelShowSpecial"/>
+          <checkbox data-l10n-id="weavero-pref-collfunnel-show-folders" native="true"
+            data-gated-by="collectionsSearchFolders"
+            preference="extensions.zotero.weavero.collFunnelShowFolders"/>
+        </html:div>
+        <html:div class="wv-cf-def-libs-row">
+          <html:span id="wv-cf-def-libs" class="wv-desc"/>
+          <html:button type="button" id="wv-cf-def-libs-reset" data-l10n-id="weavero-pref-collfunnel-libs-reset"/>
+        </html:div>
+      </vbox>
   </vbox>
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras x-collections">
       <checkbox data-l10n-id="weavero-pref-collections-sticky-headers" native="true"
@@ -951,6 +1338,27 @@
         preference="extensions.zotero.weavero.enablePluginsSearch"/>
       <html:p class="wv-desc" data-l10n-id="weavero-pref-plugins-extras-desc"/>
   </vbox>
+
+  <!-- ============================ Merging duplicates (merge-order.ts, WV-TEMP-3884;
+       MJT 2026-12-03). Not gated by enableVisualExtras, for the reason given for the
+       default attachment below: it changes which item a merge keeps, not a display. -->
+  <groupbox class="wv-subsec wv-head" data-wv-head="merge">
+    <label><html:h2 data-l10n-id="weavero-pref-merge-title"/></label>
+    <checkbox data-l10n-id="weavero-pref-merge-newest" native="true"
+      preference="extensions.zotero.weavero.mergeNewestFirst"/>
+    <html:p class="wv-desc" data-l10n-id="weavero-pref-merge-newest-desc"/>
+    <!-- Not duplicates (nondup.ts, MJT 2026-12-04): the count, Zoplicate's file in and out. -->
+    <vbox id="wv-nd-block">
+      <label><html:h3 data-l10n-id="weavero-pref-nondup-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-nondup-desc"/>
+      <html:div id="wv-nd-count" class="wv-desc"/>
+      <hbox align="center" class="wv-bk-btns">
+        <html:button type="button" id="wv-nd-import" data-l10n-id="weavero-pref-nondup-import"/>
+        <html:button type="button" id="wv-nd-export" data-l10n-id="weavero-pref-nondup-export"/>
+      </hbox>
+      <html:div id="wv-nd-status" class="wv-desc wv-bk-line" role="status"/>
+    </vbox>
+  </groupbox>
 
   <!-- ============================ Default attachment
        Deliberately NOT gated by enableVisualExtras: that master is scoped to
@@ -994,6 +1402,14 @@
     <checkbox data-l10n-id="weavero-pref-undo-buttons" native="true"
       preference="extensions.zotero.weavero.readerUndoButtons"/>
     <html:p class="wv-desc" data-l10n-id="weavero-pref-undo-buttons-desc"/>
+  </groupbox>
+
+  <!-- ============================ Link previews -->
+  <groupbox class="wv-subsec" data-gated-by="enableVisualExtras" data-wv-in="extras">
+    <label><html:h2 data-l10n-id="weavero-pref-link-preview-title"/></label>
+    <checkbox data-l10n-id="weavero-pref-link-preview-entry" native="true"
+      preference="extensions.zotero.weavero.previewEntryHighlight"/>
+    <html:p class="wv-desc" data-l10n-id="weavero-pref-link-preview-entry-desc"/>
   </groupbox>
 
   <!-- ============================ Reader outline -->
@@ -1057,16 +1473,26 @@
       preference="extensions.zotero.weavero.noteOutline"/>
     <html:p class="wv-desc" data-l10n-id="weavero-pref-notes-outline-desc"/>
   </vbox>
-  <vbox class="wv-block wv-block-end" data-gated-by="enableVisualExtras enableLinksAndRelations enableNotes" data-wv-in="extras notenav">
+  <vbox class="wv-block" data-gated-by="enableVisualExtras enableLinksAndRelations enableNotes" data-wv-in="extras notenav">
     <checkbox data-l10n-id="weavero-pref-notes-folding" native="true"
       preference="extensions.zotero.weavero.noteFolding"/>
     <html:p class="wv-desc" data-l10n-id="weavero-pref-notes-folding-desc"/>
+  </vbox>
+  <vbox class="wv-block wv-block-end" data-gated-by="enableVisualExtras enableLinksAndRelations enableNotes" data-wv-in="extras notenav">
+    <checkbox data-l10n-id="weavero-pref-notes-citations" native="true"
+      preference="extensions.zotero.weavero.noteLinkCitations"/>
+    <html:p class="wv-desc" data-l10n-id="weavero-pref-notes-citations-desc"><html:code data-l10n-name="scheme"/></html:p>
   </vbox>
 
   <!-- ============================ Reader annotations pane -->
   <groupbox class="wv-subsec wv-head" data-gated-by="enableVisualExtras" data-wv-head="annpane" data-wv-in="extras">
     <label><html:h2 data-l10n-id="weavero-pref-annpane-title"/></label>
   </groupbox>
+  <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras annpane">
+    <checkbox data-l10n-id="weavero-pref-annpane-reader-funnel" native="true"
+      preference="extensions.zotero.weavero.enableReaderAnnFilter"/>
+    <html:p class="wv-desc" data-l10n-id="weavero-pref-annpane-reader-funnel-desc"/>
+  </vbox>
   <vbox class="wv-block" data-gated-by="enableVisualExtras" data-wv-in="extras annpane">
     <checkbox data-l10n-id="weavero-pref-annpane-funnel" native="true"
       preference="extensions.zotero.weavero.enableAnnPaneFilter"/>
@@ -1098,23 +1524,129 @@
     </vbox>
   </vbox>
 
-  <!-- ============================ Debug (collapsible, very bottom) -->
-  <html:details class="wv-collapsible">
-    <html:summary class="wv-sec-summary"><html:h2 data-l10n-id="weavero-pref-debug-title"/></html:summary>
-    <checkbox data-l10n-id="weavero-pref-debug-enable" native="true"
-      preference="extensions.zotero.weavero.debug"/>
-    <html:p class="wv-desc" data-l10n-id="weavero-pref-debug-desc"/>
-  </html:details>
+  <!-- ============================ Backups (modules/backups.ts, lib/backup.ts;
+       branch backups, MJT 2026-11-22). No master switch: Back Up Now, Restore,
+       Export and Import work whatever "Back up automatically" says, so the
+       blocks name their section in data-wv-in, which the collapse follows
+       (prefs/index.ts bindCollapse). The script fills where / last / status and
+       the Restore panel (bindBackups); a restore or an import waits for the
+       next start (the module comment says why). -->
+  <groupbox id="wv-sec-backups" class="wv-top wv-head" data-wv-head="backups">
+    <html:div class="wv-tophead">
+      <html:h2 data-l10n-id="weavero-pref-backups-title"/>
+    </html:div>
+    <html:div class="wv-master-card">
+      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-backups-desc"/>
+    </html:div>
+  </groupbox>
+  <vbox class="wv-block" data-wv-in="backups">
+      <checkbox data-l10n-id="weavero-pref-backups-auto" native="true"
+        preference="extensions.zotero.weavero.backup.auto"/>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-backups-auto-desc"/>
+  </vbox>
+  <vbox class="wv-block" data-gated-by="backup.auto" data-wv-in="backups">
+      <html:div class="wv-dep">
+        <html:label><html:span data-l10n-id="weavero-pref-backups-keep-lead"/>&#160;<html:input id="wv-bk-keep" type="number" min="1" max="60" step="1" style="width:4em"/>&#160;<html:span id="wv-bk-keep-unit" data-l10n-id="weavero-pref-backups-keep-unit" data-l10n-args='{"count":7}'/></html:label>
+      </html:div>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-backups-keep-desc"/>
+  </vbox>
+  <vbox id="wv-bk-block" class="wv-block" data-wv-in="backups">
+      <label><html:h3 data-l10n-id="weavero-pref-backups-actions-title"/></label>
+      <html:div id="wv-bk-where" class="wv-desc wv-bk-line"/>
+      <html:div id="wv-bk-last" class="wv-desc wv-bk-line"/>
+      <html:div id="wv-bk-error" class="wv-desc wv-bk-line wv-bk-warn" hidden="true"/>
+      <html:div id="wv-bk-restored" class="wv-desc wv-bk-line" hidden="true"/>
+      <hbox align="center" class="wv-bk-btns">
+        <html:button type="button" id="wv-bk-now" data-l10n-id="weavero-pref-backups-now"/>
+        <html:button type="button" id="wv-bk-restore" data-l10n-id="weavero-pref-backups-restore"/>
+        <html:button type="button" id="wv-bk-export" data-l10n-id="weavero-pref-backups-export"/>
+        <html:button type="button" id="wv-bk-import" data-l10n-id="weavero-pref-backups-import"/>
+        <html:button type="button" id="wv-bk-open" data-l10n-id="weavero-pref-backups-open"/>
+      </hbox>
+      <html:div id="wv-bk-status" class="wv-desc wv-bk-line" role="status"/>
+      <html:div id="wv-bk-pending" class="wv-note" hidden="true">
+        <html:div id="wv-bk-pending-text"/>
+        <html:div class="wv-bk-row">
+          <html:button type="button" id="wv-bk-pending-restart" data-l10n-id="weavero-pref-backups-pending-restart"/>
+          <html:button type="button" id="wv-bk-pending-cancel" data-l10n-id="weavero-pref-backups-pending-cancel"/>
+        </html:div>
+      </html:div>
+      <html:div id="wv-bk-panel" class="wv-bk-panel" hidden="true">
+        <html:div id="wv-bk-panel-head" class="wv-bk-head"/>
+        <html:select id="wv-bk-list" class="wv-bk-list" size="6"/>
+        <hbox align="center" class="wv-bk-opts">
+          <checkbox id="wv-bk-opt-data" data-l10n-id="weavero-pref-backups-opt-data" checked="true"/>
+          <checkbox id="wv-bk-opt-settings" data-l10n-id="weavero-pref-backups-opt-settings" checked="true"/>
+        </hbox>
+        <html:ul id="wv-bk-preview" class="wv-bk-preview"/>
+        <html:div class="wv-bk-row">
+          <html:button type="button" id="wv-bk-go" data-l10n-id="weavero-pref-backups-go-restore"/>
+          <html:button type="button" id="wv-bk-cancel" data-l10n-id="weavero-pref-backups-cancel"/>
+        </html:div>
+      </html:div>
+  </vbox>
+  <!-- Reset All Settings to Default (modules/prefs-reset.ts, lib/prefs-reset.ts;
+       MJT 2026-12-03): every Weavero setting back to its default, the data and the
+       window / tab state kept, the current settings saved to the backups folder
+       first; and the way back, Restore Settings from a Saved Copy. Its own search
+       block in the Backups section (rules/prefs-html.md), laid out as the backups
+       block above it; the script fills the status line (prefs/index.ts bindPrefsReset). -->
+  <vbox id="wv-pr-block" class="wv-block wv-block-end" data-wv-in="backups">
+      <label><html:h3 data-l10n-id="weavero-pref-prefs-reset-title"/></label>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-prefs-reset-desc"/>
+      <hbox align="center" class="wv-bk-btns">
+        <html:button type="button" id="wv-pr-reset" data-l10n-id="weavero-pref-prefs-reset-button"/>
+        <html:button type="button" id="wv-pr-restore" data-l10n-id="weavero-pref-prefs-restore-button"/>
+      </hbox>
+      <html:div id="wv-pr-status" class="wv-desc wv-bk-line" role="status"/>
+  </vbox>
+
+  <!-- ============================ Updates (modules/updates.ts, the beta channel,
+       MJT 2026-12-09; mockup work/mockups/beta-optin-2026-12-09). For everyone
+       (MJT Q4). No master switch: the status line and Check Now work whatever
+       "Get beta versions" says, so the blocks name their section in data-wv-in.
+       The checkbox is NOT natively bound: ticking it asks first (MJT Q2), so the
+       script writes the pref after the answer (prefs/index.ts bindUpdates). The
+       feedback block shows on a beta or with betas on; it is hidden by a class,
+       never by `hidden`, which the Settings search rewrites. -->
+  <groupbox id="wv-sec-updates" class="wv-top wv-head" data-wv-head="updates">
+    <html:div class="wv-tophead">
+      <html:h2 data-l10n-id="weavero-pref-updates-title"/>
+    </html:div>
+    <html:div class="wv-master-card">
+      <html:p class="wv-master-desc" data-l10n-id="weavero-pref-updates-desc"/>
+    </html:div>
+  </groupbox>
+  <vbox id="wv-upd-block" class="wv-block" data-wv-in="updates" data-wv-with="updates">
+      <hbox align="center" class="wv-upd-row">
+        <checkbox id="wv-upd-beta" data-l10n-id="weavero-pref-updates-beta"/>
+        <html:button type="button" id="wv-upd-check" data-l10n-id="weavero-pref-updates-check"/>
+      </hbox>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-updates-beta-desc"/>
+      <html:div id="wv-upd-status" class="wv-desc wv-bk-line" role="status"/>
+      <html:div id="wv-upd-note" class="wv-desc wv-bk-line wv-upd-hide"/>
+      <html:div class="wv-bk-row">
+        <html:button type="button" id="wv-upd-install" class="wv-upd-hide" data-l10n-id="weavero-updates-install"/>
+      </html:div>
+  </vbox>
+  <vbox id="wv-upd-fb" class="wv-block wv-block-end wv-upd-hide" data-wv-in="updates">
+      <label><html:h3 data-l10n-id="weavero-pref-updates-feedback-title"/></label>
+      <html:div class="wv-links">
+        <label id="wv-upd-report" data-l10n-id="weavero-pref-updates-report" class="zotero-text-link keyboard-clickable" is="zotero-text-link" role="link"
+          href="https://github.com/zhibird/Weavero/issues/new?template=beta.yml"/>
+      </html:div>
+      <html:p class="wv-desc" data-l10n-id="weavero-pref-updates-report-desc"/>
+  </vbox>
 
   <!-- ============================ About -->
   <groupbox>
     <label><html:h2 data-l10n-id="weavero-pref-about-title"/></label>
     <html:div class="wv-links">
       <label data-l10n-id="weavero-pref-about-homepage" class="zotero-text-link keyboard-clickable" is="zotero-text-link" role="link"
-        href="https://github.com/mjthoraval/Weavero"/>
+        href="https://github.com/zhibird/Weavero"/>
       <label value="  |  "/>
       <label data-l10n-id="weavero-pref-about-bug-report" class="zotero-text-link keyboard-clickable" is="zotero-text-link" role="link"
-        href="https://github.com/mjthoraval/Weavero/issues"/>
+        href="https://github.com/zhibird/Weavero/issues"/>
     </html:div>
   </groupbox>
 

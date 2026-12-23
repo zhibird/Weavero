@@ -52,7 +52,60 @@
 //     1.0.1-dev.4: a colour drawn from the pool, which a window's saved colour
 //     may take back on a Zotero with its own windows). And with the maximize
 //     button's right-click (`maxSpan:contextmenu`, `maxSpan:rbup` on the window,
-//     1.0.5-maxspan.1: maximize across monitors, max-span.ts). Set
+//     1.0.5-maxspan.1: maximize across monitors, max-span.ts). And with
+//     WV-TEMP-132551's redraw of the item count after an expand or collapse
+//     (`countRedraw` on the row provider's five toggles, outside the
+//     manual-expand tracker; 1.2.1-countcard.1, upstream-fixes.ts). And with
+//     WV-TEMP-134317's re-selection after View > Layout shows the Tag Selector
+//     again (`wrap toggleTagSelector:tagReshow` on ZoteroPane, 1.2.1-queue2.1,
+//     upstream-fixes.ts; it goes when that workaround retires). And with the
+//     right-click on the item pane's Attachments / Notes rows (`defpane:
+//     contextmenu` on the document, 1.2.1-defpane.1: the default attachment in
+//     the item pane, attachments.ts; its Attachments-class layer sits on the
+//     window's custom-element class, not a recorded host). And with the Locate
+//     menu's first opening (`locateIcons:popupshown` on the window, 1.2.1-
+//     security.1: a lost lookup-engine icon is downloaded then, never at
+//     startup; pane.ts). And with the sheet of the section locked at the
+//     bottom of the item pane (`wv-panelock-style`, 1.2.1-panelock.1,
+//     pane-lock.ts; its observers, wraps and listeners sit on the item panes,
+//     their sections and side navigations, none of them a recorded host). And
+//     with WV-TEMP-114534's layer on the item pane's renderMessage (`wrap
+//     renderMessage:feedSidenav` on itemPane and #zotero-item-pane, 1.2.1-
+//     sidenavfeed.1, upstream-fixes.ts): it sits on the window's item-pane
+//     class, and the pane shows it through the class's wrap table, which it
+//     inherits; it goes when that workaround retires. And with the Group
+//     Libraries line's fold (`wrap toggleOpenState:grpfold` on collectionsView,
+//     `grpfold:down` / `grpfold:up` on #zotero-collections-tree, 1.2.1-grpfold.1,
+//     group-fold.ts), with the collection select guard a layer of notify since
+//     (`wrap notify:selectGuard` for `_wvOrigNotifyForSelectGuard`). And with the
+//     Researchers mark in the Info section (`lazy:ppCmark:click` / `:mousedown` on the
+//     document, `wv-pp-cmark-style`; 1.3.0-peoplenet) and the saved-search folders
+//     trial (`srchfold` on collectionsView's toggleOpenState, `srchfold:ctx|down|up` on
+//     #zotero-collections-tree, `srchfold:colmenu` on #zotero-collectionmenu,
+//     `wv-sf-styles`; 1.3.0-paneorg, every main window since its tree adoption). And
+//     with the Bookmarks pane in the collections column (`wv-bmpane`, its sheet, and the
+//     dropdown's sheet its tools use, `wv-bookmarks-style`; 1.3.0-bmpane,
+//     bookmarks-pane.ts: on in pre-release builds; its state and watches sit in
+//     WeakMaps and a window string set only off the defaults), since the column's
+//     tabs (left-tabs.ts) the view of its Bookmarks tab: no splitter any more
+//     (`wv-bmpane-splitter` went), the bar of row 1 (`wv-lt-bar`, its Home button `wv-lt-home`), the tab strip and its buttons (`wv-lt-strip`,
+//     `wv-lt-tab-collections`, `wv-lt-tab-bookmarks`), the Bookmarks tab's tools box in the
+//     collections toolbar (`wv-lt-bmtools`) and their sheet (`wv-lt-style`); its keyboard
+//     listener (`ltKbd`) sits on #zotero-toolbar-collection-tree, which the snapshot does
+//     not read. And with the
+//     Researchers button in the collections toolbar (`wv-pp-tb-button` and its
+//     sheet `wv-pp-tb-style`, 1.3.0-rsbtn, people-toolbar.ts; its listeners sit on the
+//     button itself), there only while the Researchers feature is on -- see
+//     `researchersGate` below. And with the funnel above the collections pane
+//     (`wv-cf-tb-button` and its panel `wv-cf-popup` in the collections toolbar, its
+//     sheet `wv-cf-style`; 1.3.0-collfunnel, coll-funnel.ts, on in pre-release builds:
+//     its row rule runs inside the hidden collections' `wv-hid` layers, no layer of its
+//     own; its state is a window string set only off the default). And with the
+//     Feeds tab on by default since 2026-12-06 (leftTabFeeds, feeds-tab.ts): the
+//     strip's [Feeds] button (`wv-lt-tab-feeds`), the tab's "No feeds yet" line, its
+//     New Feed button and menu, and its sheet (`wv-ft-empty`, `wv-ft-newfeed`,
+//     `wv-ft-newfeed-menu`, `wv-ft-style`); edited by hand from the Zotero 10 run's
+//     received object on mjt (fdZ10, 2026-12-06), checked by a plain run. Set
 //     WV_WIRING_RECORD=<path> to dump a new recording instead of comparing.
 //     A deliberate change edits the affected lines here, in the same commit,
 //     with the reason.
@@ -216,8 +269,13 @@ describe("Weavero — per-main-window wiring, characterized", function () {
         // mousemove / rows-change twin installs only where Zotero lacks its
         // own `_clearDropIndicator` (Zotero 10; gone on 11.0-beta.2+, found
         // by the first full run on beta.2, 2026-10-27). stuck-drop-row.spec.js
-        // asserts their presence or absence per build.
-        const BUILD_DEPENDENT = /^(wrap handleRowModelUpdate:stuckDropRow|listen stuckDropRow:(items|collections)|wrap (_setDropRow|_clearDropIndicator):dragRing)$/;
+        // asserts their presence or absence per build. And expand-scroll.ts's
+        // wrap of the items VIEW's toggleOpenState: only Zotero 10's twisty
+        // calls the view's toggleOpenState, so the wrap is there on Zotero 10
+        // alone (the recording is Zotero 11's; it failed on Zotero 10 even on
+        // 1.3.0-peoplenet.14, 2026-11-26); expand-scroll.spec.js asserts the
+        // wrap per entry point.
+        const BUILD_DEPENDENT = /^(wrap handleRowModelUpdate:stuckDropRow|listen stuckDropRow:(items|collections)|wrap (_setDropRow|_clearDropIndicator):dragRing|wrap toggleOpenState:expandScroll)$/;
         // A host those marks emptied (`#zotero-collections-tree` carries only
         // the mousemove listener) goes too: a build without the mark has no
         // such host at all.
@@ -232,7 +290,19 @@ describe("Weavero — per-main-window wiring, characterized", function () {
             }
             return out;
         };
-        assert.deepEqual(wvT.wiringNormalize(buildNeutral(firstApplyOff(got))), wvT.wiringNormalize(buildNeutral(firstApplyOff(WIRING_EXPECTED))));
+        // The Researchers button (people-toolbar.ts, 1.3.0-rsbtn) is drawn only with the
+        // Researchers feature on, which is in testing: on by default in a pre-release
+        // build only (prefs-table.ts `devOnly`), so a release build's CI has none.
+        // people-toolbar-button.spec.js holds the button itself.
+        const researchersGate = (rec) => {
+            if (wv._wvPpTbOn && wv._wvPpTbOn()) return rec;
+            const out = JSON.parse(JSON.stringify(rec));
+            for (const k of ["mainAtStart", "loaded"]) {
+                if (out[k] && Array.isArray(out[k].ids)) out[k].ids = out[k].ids.filter(x => x !== "wv-pp-tb-button" && x !== "wv-pp-tb-style");
+            }
+            return out;
+        };
+        assert.deepEqual(wvT.wiringNormalize(buildNeutral(firstApplyOff(got))), wvT.wiringNormalize(buildNeutral(firstApplyOff(researchersGate(WIRING_EXPECTED)))));
     });
 });
 
@@ -242,28 +312,39 @@ const WIRING_EXPECTED = {
             "_wvCloseBtnPending:boolean", "_wvCloseBtnRO:object", "_wvCollAids:object",
             "_wvCompactTitleBar:object", "_wvFilterBar:object",
             "_wvFilterState:object", "_wvFilterTbBtn:object", "_wvFilterTreeObserver:object", "_wvHid:object",
-            "_wvHidMO:object", "_wvItemDropOff:function", "_wvLastLibraryID:number",
+            "_wvItemDropOff:function", "_wvLastLibraryID:number",
             "_wvLibrariesBoxMo:object", "_wvMainNewTabKeyH:function", "_wvObsReload:object", "_wvObsXpi:object", "_wvOvActivateHandler:function",
             "_wvOvBirthMon:string", "_wvOvFollowWired:number", "_wvOvMoveHandler:function",
             "_wvOvPollId:number", "_wvOvPosKey:string", "_wvOvSettled:boolean", "_wvPaneObs:object",
-            "_wvPinnedTabIDs:object", "_wvRedoKeyH:function", "_wvStrayObs:object", "_wvStrayObsVer:number",
+            "_wvPinnedTabIDs:object", "_wvRedoKeyH:function", "_wvStrayObs:object", "_wvStrayObsVer:string",
             // Split view (tab-split.ts, 1.0.5).
             "_wvTSplitRestoreArmed:boolean", "_wvTSplitSyncing:boolean", "_wvTSplits:object", "_wvTabBarDecoMo:object",
             "_wvTabExtRepositioner:object", "_wvTabGroupWinDnDOff:function", "_wvTabMultiSelOff:function",
-            "_wvThemeMQ:object", "_wvTreeDelegate:object", "_wvWinOrder:number", "listen countTip:blur", "listen countTip:keydown",
-            "listen maxSpan:contextmenu", "listen maxSpan:rbup", "listen newWindowKey", "listen ovFollow:unload",
+            "_wvThemeMQ:object", "_wvTreeDelegate:object", "_wvWinOrder:number",
+            // The wrap table of the window's own members (lib/wrap.ts): openDialog below.
+            "_wvWraps:object",
+            "listen countTip:blur", "listen countTip:keydown",
+            "listen locateIcons:popupshown",
+            "listen maxSpan:contextmenu", "listen maxSpan:rbup", "listen menuIconsEager", "listen newWindowKey", "listen openBesideKey", "listen ovFollow:unload",
             "listen reopenClosedKey", "listen stuckDropRow:dragend", "listen stuckDropRow:dragenter", "listen stuckDropRow:dragexit", "listen stuckDropRow:dragleave",
             "listen stuckDropRow:dragover", "listen stuckDropRow:drop", "listen tabGroupDnD:escKey", "listen tabGroupWinDnD:dragover",
             "listen tabGroupWinDnD:drop", "listen xwinDrop:dragover", "listen xwinDrop:drop",
+            // Zotero's progress window with minimize and maximize (progress-window.ts, 2026-11-26).
+            "wrap openDialog:progressWindow",
         ],
         ZoteroPane: [
             "_wvLoadURIWired", "_wvOrigCopySelectedToClipboard", "_wvOrigLoadURI",
             "_wvOrigToggleAdvancedSearchState", "_wvOrigViewItems", "_wvQuickCopyWired",
             "_wvViewItemsWrapped", "wrap buildCollectionContextMenu:wv-hid",
+            // WV-TEMP-124063: external annotations kept from the items list's Delete.
+            "wrap canDeleteSelectedItems:extAnnDelete",
             // Split view: a reader|reader split's own panes (tab-split.ts, 1.0.5);
             // a library side's own panes (item 15).
             "wrap serializePersist:splitPersist",
-            "wrap setTagScope:tagScopeRows", "wrap unserializePersist:splitLibPersist", "wrap updateNewNoteMenu:newNoteMenu",
+            "wrap setTagScope:tagScopeRows",
+            // WV-TEMP-134317: View > Layout shows the Tag Selector again with its tags.
+            "wrap toggleTagSelector:tagReshow",
+            "wrap unserializePersist:splitLibPersist",
         ],
         Zotero_Tabs: [
             "_wvOrigCanUnloadTS", "wrap close:trace+lastView", "wrap getState:normalize", "wrap markAsLoaded:trace",
@@ -272,37 +353,55 @@ const WIRING_EXPECTED = {
         itemsView: [
             "_wvCacheStateWired", "_wvCollChangeWrapped", "_wvIsSelectableOrig", "_wvOrigResetColumns",
             "_wvResetColumnsWrapVer", "_wvSelChangeWired", "_wvSetFilterWrapped",
+            // Feeds (feeds.ts `feeds-sort`): the feed views' sort.
+            "wrap _handleColumnSort:feeds",
             "wrap _restoreScrollPosition:scrollAnchor6023", "wrap _saveScrollPosition:scrollAnchor6023",
+            "wrap getSortDirection:feeds", "wrap getSortField:feeds", "wrap getSortFields:feeds",
             "wrap handleRowModelUpdate:stuckDropRow", "wrap notify:scrollAnchor6023", "wrap selectItems:filterParity",
         ],
         rowProvider: [
             "_wvExpandMatchParentsPatched", "_wvNotifyForFilterPatched", "_wvOrigNotifyForFilter",
             "_wvOrigRefreshForChevronCompute", "_wvRefreshChevronComputePatched",
-            "wrap toggleOpenState:userOpenTracking",
+            // WV-TEMP-132551 (`countRedraw`): an expand / collapse redraws the item count.
+            "wrap collapseAllRows:countRedraw", "wrap collapseRows:countRedraw",
+            "wrap expandAllRows:countRedraw", "wrap expandRows:countRedraw",
+            "wrap toggleOpenState:userOpenTracking+countRedraw",
         ],
         collectionsView: [
-            // `_wvHidOrigContainerEmpty`: the hidden-collections rule over Zotero's
-            // isContainerEmpty (dev.107); `_wvOrigCanDropCheck`: WV-TEMP-134361 (dev.108,
-            // goes when that workaround retires).
-            "_wvHidOrigContainerEmpty", "_wvOrigCanDropCheck", "_wvOrigNotifyForSelectGuard",
+            // `_wvOrigCanDropCheck`: WV-TEMP-134361 (dev.108, goes when that
+            // workaround retires). `_expandRow` / `_includedInTree` /
+            // `isContainerEmpty:wv-hid`: the hidden collections' rules, layers since
+            // 2026-11-27 (they were own properties and `_wvHidOrigContainerEmpty`:
+            // another plugin's members over them were dropped, ssf F1/F2).
+            // `notify:selectGuard`: the collection select guard, a layer since
+            // 1.2.1-grpfold.1 (it was the hand-written `_wvOrigNotifyForSelectGuard`);
+            // `toggleOpenState:grpfold`: the Group Libraries line folds (group-fold.ts;
+            // its other layers sit on the window's CollectionTree class, not a
+            // recorded host).
+            "_wvOrigCanDropCheck",
+            "wrap _expandRow:wv-hid", "wrap _includedInTree:wv-hid", "wrap isContainerEmpty:wv-hid",
+            "wrap notify:selectGuard", "wrap toggleOpenState:grpfold+srchfold",
         ],
         itemPane: [
             "_wvCountWired", "_wvOrigRenderBatchPrompt", "_wvOrigSetItemPaneMessage",
+            "wrap renderMessage:feedSidenav",
+            // WV-TEMP-FEEDHEAD: on the window's item-pane prototype, seen through it.
+            "wrap setReadLabel:feedHead", "wrap setTranslateButton:feedHead",
         ],
         document: [
             "_wvAdvSearchCtxHandler", "_wvAdvSearchKeyHandler", "_wvAdvSearchMidHandler",
             "_wvAdvSearchWinHandler", "_wvAdvSearchWinWire", "_wvCollSearchKeyHandler", "_wvCollSearchUnwire",
             "_wvCollSearchWired", "_wvCollTreeGestures", "_wvCollTreeUnwire", "_wvCollTreeWired",
             "_wvMenuGhostFix", "_wvMenuGhostUnwire", "_wvReaderFindKeyHandler", "_wvReaderFindRoute",
-            "_wvReaderFindUnwire", "listen colPickMark:popupshowing", "listen filterPanel:keys",
-            "listen xwinDrop:dragstart",
+            "_wvReaderFindUnwire", "listen colPickMark:popupshowing", "listen defpane:contextmenu", "listen filterPanel:keys",
+            "listen lazy:ppCmark:click", "listen lazy:ppCmark:mousedown", "listen xwinDrop:dragstart",
         ],
         documentElement: [],
         "#zotero-itemmenu": [
             "_wvDefChildMenuHandlers", "_wvDefChildMenuWired",
         ],
         "#zotero-collectionmenu": [
-            "_wvHidH",
+            "_wvHidH", "listen srchfold:colmenu",
         ],
         "#zotero-tabs-menu-panel": [
             "_wvLibrarySortInstalled", "_wvOrigRefreshList", "listen tabsMenu:fitHeight",
@@ -311,6 +410,10 @@ const WIRING_EXPECTED = {
             "listen urlTitle:mouseover",
         ],
         "#zotero-collections-tree": [
+            // The click on the Group Libraries line (group-fold.ts, 1.2.1-grpfold.1).
+            "listen grpfold:down", "listen grpfold:up",
+            // The saved-search folders trial (search-folders.ts, 1.3.0-paneorg).
+            "listen srchfold:ctx", "listen srchfold:down", "listen srchfold:up",
             "listen stuckDropRow:collections",
         ],
         "#tab-bar-container": [
@@ -323,6 +426,8 @@ const WIRING_EXPECTED = {
         ],
         "#zotero-item-pane": [
             "_wvCountWired", "_wvOrigRenderBatchPrompt", "_wvOrigSetItemPaneMessage",
+            "wrap renderMessage:feedSidenav",
+            "wrap setReadLabel:feedHead", "wrap setTranslateButton:feedHead",
         ],
         "#zotero-context-pane": [
             "_wvCtxNoteWatchBy", "_wvCtxNoteWatchOff",
@@ -335,6 +440,11 @@ const WIRING_EXPECTED = {
         "#zotero-tb-search": [
             "listen qsScope:command", "listen qsScope:input",
         ],
+        // The hidden Bookmarks Toolbar row's right-click, row 1's menu there (bm-layouts.ts _wvBmLayoutMarks,
+        // citetab.13: wired with every layout pass, the toolbar shown or not).
+        "#zotero-collections-toolbar": [
+            "listen bml:tb-hidden-ctx",
+        ],
         "#menu_EditPopup": [
             "_wvUndoMenuH", "_wvUndoMenuVer", "listen hamburgerPromo:menu_EditPreferencesItem:hidden",
             "listen hamburgerPromo:menu_EditPreferencesItem:showing",
@@ -344,10 +454,41 @@ const WIRING_EXPECTED = {
             "listen hamburgerPromo:menu_fileQuitItemWin:showing",
         ],
         ids: [
-            "wv-anchor-indicator-style", "wv-bookmarks-toolbar-button", "wv-coll-aids-sheet",
+            "wv-anchor-indicator-style",
+            // The bookmarks layouts (bm-layouts.ts): the shared pane sheet and the dropdown's. The
+            // default since 2026-12-07, "Button and Section" (bm-layout-button.ts, DEC-21), has no
+            // sheet of its own, its Bookmarks button at row 1's end, and its section hidden on a new
+            // profile -- so no `wv-bmpane` and no `wv-bml-tabs-style` any more (the Z10 run of
+            // 2026-12-07, citetab6, wv-test-ct6z10-z10.log).
+            "wv-bmpane-style", "wv-bookmarks-style",
+            "wv-bookmarks-toolbar-button",
+            // The collections funnel: its button, its panel and its sheet (1.3.0-collfunnel).
+            "wv-cf-popup", "wv-cf-style", "wv-cf-tb-button",
+            "wv-coll-aids-sheet",
             "wv-compact-titlebar-styles", "wv-early-compact-css", "wv-filter-bar", "wv-filter-popup",
-            "wv-filter-tb-button", "wv-hamburger-popup", "wv-hid-sheet", "wv-pinned-tab-style",
-            "wv-selected-tab-ring", "wv-sticky-heads-styles", "wv-tab-group-styles", "wv-tab-library-tooltip", "wv-tabs-menu-clear-btn",
+            "wv-filter-tb-button",
+            // No Feeds tab at load (feeds-tab.ts "wv-ft-*", "wv-lt-tab-feeds"): off by default in
+            // "Button and Section" since layout D (MJT 2026-12-07, DEC-21; leftTabFeeds layoutDef).
+            "wv-hamburger-popup", "wv-hid-sheet",
+            // Row 1 (left-tabs.ts): Weavero's own bar before Zotero's toolbar, with its Home button
+            // (kept hidden unless leftBar.home) and the view switch, a lone [Collections] kept
+            // hidden; layout D's jumps [My Library][Group Libraries][Feeds] after the divider
+            // (left-jumps.ts, MJT 2026-12-07); row 2's Bookmarks tools and search boxes, kept in
+            // the DOM; their sheet.
+            "wv-lt-bar", "wv-lt-bmsearch", "wv-lt-bmtools", "wv-lt-home",
+            "wv-lt-jumps", "wv-lt-pin", "wv-lt-pin", "wv-lt-pin",   // the three default pins, seeded at start (left-pins.ts)
+            "wv-lt-strip", "wv-lt-style",
+            "wv-lt-tab-collections",
+            // No "wv-nd-button" (Not Duplicates, nondup.ts): since the merge review of
+            // 2026-12-04 it is drawn only on a merge pane of Duplicate Items, never on the idle
+            // pane of a window at its wiring (nondup.spec.js holds the button).
+            "wv-menusq-fix",   // WV-TEMP-MENUSQ (upstream-fixes.ts): the collection menu's stand-in icons
+            "wv-panelock-style", "wv-pinned-tab-style", "wv-pp-cmark-style",
+            // The Researchers button and its sheet (1.3.0-rsbtn; only with Researchers on:
+            // researchersGate): at row 1's end since citetab.13 (MJT 2026-12-07 ~17:5x, "Row 1 end, trial
+            // ends (Recommended)"; until then the trial's "none" left no button there).
+            "wv-pp-tb-button", "wv-pp-tb-style",
+            "wv-selected-tab-ring", "wv-sf-styles", "wv-sticky-heads-styles", "wv-tab-group-styles", "wv-tab-library-tooltip", "wv-tabs-menu-clear-btn",
             "wv-tabs-menu-filetype-btn", "wv-tabs-menu-settings-btn", "wv-tb-toggle-collections-pane",
             "wv-tsplit-layer", "wv-tsplit-style",
             "wv-view-menuitem-outline", "wv-view-menuitem-pane", "wv-view-menuitem-selector",
@@ -363,28 +504,33 @@ const WIRING_EXPECTED = {
             "_wvCloseBtnPending:boolean", "_wvCloseBtnRO:object", "_wvCollAids:object",
             "_wvCompactTitleBar:object", "_wvDevInitDone:boolean",
             "_wvFilterBar:object", "_wvFilterState:object", "_wvFilterTbBtn:object",
-            "_wvFilterTreeObserver:object", "_wvGlyphLazy:number", "_wvHid:object", "_wvHidApplyTries:number", "_wvHidMO:object",
+            "_wvFilterTreeObserver:object", "_wvGlyphLazy:number", "_wvHid:object", "_wvHidApplyTries:number",
             "_wvItemDropOff:function", "_wvLibrariesBoxMo:object", "_wvMainNewTabKeyH:function",
             "_wvManagedWindow:boolean", "_wvNotifierObsIDs:object", "_wvObsReload:object", "_wvObsXpi:object", "_wvOvActivateHandler:function", "_wvOvBirthMon:string",
             "_wvOvFollowWired:number", "_wvOvMoveHandler:function", "_wvOvPollId:number",
             "_wvOvPosKey:string", "_wvOvSettled:boolean", "_wvPQListeners:object", "_wvPaneObs:object", "_wvPaneOpen:object", "_wvPinnedTabIDs:object",
-            "_wvPrefObsIDs:object", "_wvPrevWinIcons:object",
-            "_wvRedoKeyH:function", "_wvStrayObs:object", "_wvStrayObsVer:number",
+            "_wvPrefObsIDs:object",
+            "_wvRedoKeyH:function", "_wvStrayObs:object", "_wvStrayObsVer:string",
             "_wvTSplitRestoreArmed:boolean", "_wvTSplitSyncing:boolean", "_wvTSplits:object", "_wvTabBarDecoMo:object",
             "_wvTabExtRepositioner:object", "_wvTabGroupWinDnDOff:function", "_wvTabMultiSelOff:function",
             "_wvThemeMQ:object", "_wvTitleGlyphIdx:number", "_wvTreeDelegate:object", "_wvWinIconName:string",
-            "_wvWinOrder:number", "_wvWindowId:number", "listen countTip:blur", "listen countTip:keydown", "listen maxSpan:contextmenu", "listen maxSpan:rbup",
-            "listen newWindowKey", "listen ovFollow:unload", "listen reopenClosedKey",
+            "_wvWinOrder:number", "_wvWindowId:number", "_wvWraps:object",
+            "listen countTip:blur", "listen countTip:keydown", "listen locateIcons:popupshown",
+            "listen maxSpan:contextmenu", "listen maxSpan:rbup",
+            "listen menuIconsEager", "listen newWindowKey", "listen openBesideKey", "listen ovFollow:unload", "listen reopenClosedKey",
             "listen stuckDropRow:dragend", "listen stuckDropRow:dragenter", "listen stuckDropRow:dragexit", "listen stuckDropRow:dragleave", "listen stuckDropRow:dragover",
             "listen stuckDropRow:drop", "listen tabGroupDnD:escKey", "listen tabGroupWinDnD:dragover", "listen tabGroupWinDnD:drop",
             "listen xwinDrop:dragover", "listen xwinDrop:drop",
+            "wrap openDialog:progressWindow",
         ],
         ZoteroPane: [
             "_wvLoadURIWired", "_wvOrigCopySelectedToClipboard", "_wvOrigLoadURI",
             "_wvOrigToggleAdvancedSearchState", "_wvOrigViewItems", "_wvPanePersistIsolated",
             "_wvPanePersistKey", "_wvQuickCopyWired", "_wvViewItemsWrapped",
-            "wrap buildCollectionContextMenu:wv-hid", "wrap serializePersist:splitPersist", "wrap setTagScope:tagScopeRows",
-            "wrap unserializePersist:splitLibPersist", "wrap updateNewNoteMenu:newNoteMenu",
+            "wrap buildCollectionContextMenu:wv-hid", "wrap canDeleteSelectedItems:extAnnDelete",
+            "wrap serializePersist:splitPersist", "wrap setTagScope:tagScopeRows",
+            "wrap toggleTagSelector:tagReshow",
+            "wrap unserializePersist:splitLibPersist",
         ],
         Zotero_Tabs: [
             "_wvOrigCanUnloadTS", "_wvSidebarIsolated", "_wvSidebarKey", "wrap close:trace+lastView", "wrap getState:normalize",
@@ -392,35 +538,46 @@ const WIRING_EXPECTED = {
         ],
         itemsView: [
             "_wvColIsolated", "_wvColKey", "_wvCollChangeWrapped", "_wvIsSelectableOrig",
-            "_wvSetFilterWrapped", "wrap _restoreScrollPosition:scrollAnchor6023", "wrap _saveScrollPosition:scrollAnchor6023",
+            "_wvSetFilterWrapped", "wrap _handleColumnSort:feeds",
+            "wrap _restoreScrollPosition:scrollAnchor6023", "wrap _saveScrollPosition:scrollAnchor6023",
+            "wrap getSortDirection:feeds", "wrap getSortField:feeds", "wrap getSortFields:feeds",
             "wrap handleRowModelUpdate:stuckDropRow", "wrap notify:scrollAnchor6023", "wrap selectItems:filterParity",
         ],
         rowProvider: [
-            "_wvExpandMatchParentsPatched", "wrap toggleOpenState:userOpenTracking",
+            "_wvExpandMatchParentsPatched",
+            "wrap collapseAllRows:countRedraw", "wrap collapseRows:countRedraw",
+            "wrap expandAllRows:countRedraw", "wrap expandRows:countRedraw",
+            "wrap toggleOpenState:userOpenTracking+countRedraw",
         ],
         collectionsView: [
-            // `_wvHidOrigContainerEmpty`: the hidden-collections rule over Zotero's
-            // isContainerEmpty (dev.107); `_wvOrigCanDropCheck`: WV-TEMP-134361 (dev.108,
-            // goes when that workaround retires).
-            "_wvHidOrigContainerEmpty", "_wvOrigCanDropCheck", "_wvOrigNotifyForSelectGuard",
+            // `_wvOrigCanDropCheck`: WV-TEMP-134361 (dev.108, goes when that workaround
+            // retires); the hidden collections' layers (2026-11-27, as on the first
+            // window); the select guard's layer and the Group Libraries fold's
+            // (1.2.1-grpfold.1, as on the first window).
+            "_wvOrigCanDropCheck",
+            "wrap _expandRow:wv-hid", "wrap _includedInTree:wv-hid", "wrap isContainerEmpty:wv-hid",
+            "wrap notify:selectGuard", "wrap toggleOpenState:grpfold+srchfold",
         ],
         itemPane: [
             "_wvCountWired", "_wvOrigRenderBatchPrompt", "_wvOrigSetItemPaneMessage",
+            "wrap renderMessage:feedSidenav",
+            // WV-TEMP-FEEDHEAD: on the window's item-pane prototype, seen through it.
+            "wrap setReadLabel:feedHead", "wrap setTranslateButton:feedHead",
         ],
         document: [
             "_wvAdvSearchCtxHandler", "_wvAdvSearchKeyHandler", "_wvAdvSearchMidHandler",
             "_wvAdvSearchWinHandler", "_wvAdvSearchWinWire", "_wvCollSearchKeyHandler", "_wvCollSearchUnwire",
             "_wvCollSearchWired", "_wvCollTreeGestures", "_wvCollTreeUnwire", "_wvCollTreeWired",
             "_wvMenuGhostFix", "_wvMenuGhostUnwire", "_wvReaderFindKeyHandler", "_wvReaderFindRoute",
-            "_wvReaderFindUnwire", "listen colPickMark:popupshowing", "listen filterPanel:keys",
-            "listen xwinDrop:dragstart",
+            "_wvReaderFindUnwire", "listen colPickMark:popupshowing", "listen defpane:contextmenu", "listen filterPanel:keys",
+            "listen lazy:ppCmark:click", "listen lazy:ppCmark:mousedown", "listen xwinDrop:dragstart",
         ],
         documentElement: [],
         "#zotero-itemmenu": [
             "_wvDefChildMenuHandlers", "_wvDefChildMenuWired",
         ],
         "#zotero-collectionmenu": [
-            "_wvHidH",
+            "_wvHidH", "listen srchfold:colmenu",
         ],
         "#zotero-tabs-menu-panel": [
             "_wvLibrarySortInstalled", "_wvOrigRefreshList", "listen tabsMenu:fitHeight",
@@ -429,6 +586,9 @@ const WIRING_EXPECTED = {
             "listen urlTitle:mouseover",
         ],
         "#zotero-collections-tree": [
+            "listen grpfold:down", "listen grpfold:up",
+            // The saved-search folders trial (search-folders.ts, 1.3.0-paneorg).
+            "listen srchfold:ctx", "listen srchfold:down", "listen srchfold:up",
             "listen stuckDropRow:collections",
         ],
         "#tab-bar-container": [
@@ -441,6 +601,8 @@ const WIRING_EXPECTED = {
         ],
         "#zotero-item-pane": [
             "_wvCountWired", "_wvOrigRenderBatchPrompt", "_wvOrigSetItemPaneMessage",
+            "wrap renderMessage:feedSidenav",
+            "wrap setReadLabel:feedHead", "wrap setTranslateButton:feedHead",
         ],
         "#zotero-context-pane": [
             "_wvCtxNoteWatchBy", "_wvCtxNoteWatchOff",
@@ -453,6 +615,11 @@ const WIRING_EXPECTED = {
         "#zotero-tb-search": [
             "listen qsScope:command", "listen qsScope:input",
         ],
+        // The hidden Bookmarks Toolbar row's right-click, row 1's menu there (bm-layouts.ts _wvBmLayoutMarks,
+        // citetab.13: wired with every layout pass, the toolbar shown or not).
+        "#zotero-collections-toolbar": [
+            "listen bml:tb-hidden-ctx",
+        ],
         "#menu_EditPopup": [
             "_wvUndoMenuH", "_wvUndoMenuVer", "listen hamburgerPromo:menu_EditPreferencesItem:hidden",
             "listen hamburgerPromo:menu_EditPreferencesItem:showing",
@@ -462,10 +629,20 @@ const WIRING_EXPECTED = {
             "listen hamburgerPromo:menu_fileQuitItemWin:showing",
         ],
         ids: [
-            "wv-anchor-indicator-style", "wv-bookmarks-toolbar-button", "wv-coll-aids-sheet",
+            "wv-anchor-indicator-style",
+            "wv-bmpane-style", "wv-bookmarks-style",
+            "wv-bookmarks-toolbar-button", "wv-cf-popup", "wv-cf-style", "wv-cf-tb-button", "wv-coll-aids-sheet",
             "wv-compact-titlebar-styles", "wv-early-compact-css", "wv-filter-bar", "wv-filter-popup",
-            "wv-filter-tb-button", "wv-hamburger-popup", "wv-hid-sheet", "wv-pinned-tab-style",
-            "wv-selected-tab-ring", "wv-sticky-heads-styles", "wv-tab-group-styles", "wv-tab-library-tooltip", "wv-tabs-menu-clear-btn",
+            "wv-filter-tb-button",
+            "wv-hamburger-popup", "wv-hid-sheet",
+            "wv-lt-bar", "wv-lt-bmsearch", "wv-lt-bmtools", "wv-lt-home",
+            "wv-lt-jumps", "wv-lt-pin", "wv-lt-pin", "wv-lt-pin",   // the three default pins, seeded at start (left-pins.ts)
+            "wv-lt-strip", "wv-lt-style",
+            "wv-lt-tab-collections",
+            "wv-menusq-fix",   // WV-TEMP-MENUSQ (upstream-fixes.ts): the collection menu's stand-in icons
+            "wv-panelock-style", "wv-pinned-tab-style", "wv-pp-cmark-style",
+            "wv-pp-tb-button", "wv-pp-tb-style",   // the Researchers button, row 1's end since citetab.13
+            "wv-selected-tab-ring", "wv-sf-styles", "wv-sticky-heads-styles", "wv-tab-group-styles", "wv-tab-library-tooltip", "wv-tabs-menu-clear-btn",
             "wv-tabs-menu-filetype-btn", "wv-tabs-menu-settings-btn", "wv-tb-toggle-collections-pane",
             "wv-tsplit-layer", "wv-tsplit-style",
             "wv-view-menuitem-outline", "wv-view-menuitem-pane", "wv-view-menuitem-selector",

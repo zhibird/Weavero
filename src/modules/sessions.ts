@@ -1,10 +1,15 @@
 import { wvInjectStyle } from "../lib/style";
+import { WV_SESSION_AMBER_RGB } from "./constants";
 import { wvStoreWrite, wvStoreRead } from "../lib/store";
-import { wvTimeout } from "../lib/timers";
+import { wvTimeout, wvSleep } from "../lib/timers";
 import { wvMenuItem } from "../lib/menu";
-import { wvHtmlEl } from "../lib/dom";
+import { wvHtmlEl, wvSetBoolAttr } from "../lib/dom";
 import { wvIsLibraryTabID, wvMainWins, wvNativeWindows, wvOpenLibraryView, wvSelectLibraryTab, wvZoteroPinsTabs } from "../lib/windows";
 import { wvL10n, wvStr, wvAttr, wvDataLabel, wvZoteroLabel, wvZoteroText } from "../lib/l10n";
+import { wvLivePlugin } from "../lib/live";
+import { wvTabSessionErrText } from "../lib/tab-session";
+import { wvSessionTargets, wvSessionMovableIds, wvSessionAppendRecords, wvSessionUndoAppend } from "../lib/session-move";
+import type { WvSessionEntry, WvSessionTargetOptions, WvMoveTabInfo, WvSessionRecord, WvSessionTabRecord } from "../lib/session-move";
 
 // Module: named TAB SESSIONS — capture the set of open tabs across all main
 // windows into a NAMED session, and switch between sessions (close the current
@@ -70,6 +75,46 @@ const WV_TABSESSION_SORTS: Array<{ id: string }> = [
     { id: "lastUsed" },
 ];
 const WV_TABSESSION_SORT_DEFAULT = "created";
+
+// ---- Move Tab > Move to Session: what the move reads of Zotero's objects ----
+
+/** A main-window tab (Zotero_Tabs._tabs) or a Weavero reader-window tab
+ *  (`_wvWT.tabs`, Zotero 9/10): the fields the move reads. */
+interface WvMvTab {
+    id: string;
+    type?: string;
+    title?: string;
+    pinned?: boolean;
+    movable?: boolean;
+    itemID?: number;
+    data?: { itemID?: number };
+}
+
+interface WvMvTabs {
+    _tabs: WvMvTab[];
+    _history?: unknown[];
+    close(ids: string[], opts?: { skipHistory?: boolean; skipFocus?: boolean }): void;
+}
+
+/** The window a Move to Session acts on: a main window, or a Weavero reader
+ *  window (Zotero 9/10). */
+interface WvMvWin {
+    closed?: boolean;
+    Zotero_Tabs?: WvMvTabs;
+    _wvWT?: { tabs: WvMvTab[]; activeId?: string };
+}
+
+/** The document calls the session menus make (a chrome document). */
+interface WvMvDoc {
+    createXULElement(name: string): Element;
+    getElementById(id: string): Element | null;
+}
+
+/** What a Move to Session did: `refused` names why nothing moved ("" = it ran). */
+export interface WvMoveToSessionResult { moved: number; skipped: number; refused: string }
+
+/** One tab on its way out: its live tab and the record it leaves in the target. */
+interface WvMvMoving { tab: WvMvTab; rec: WvSessionTabRecord }
 
 class _TabSessionsMixin {
     [k: string]: any;
@@ -142,6 +187,8 @@ class _TabSessionsMixin {
                 }
                 this._wvTabSessionDoc = { version: 1, sessions: [] };
             }
+            // The session bookmarks drawn before the load were "cannot tell": redraw them.
+            try { this._wvSessBmSessionsChanged(); } catch (e) {}
             return this._wvTabSessionDoc;
         })();
         return this._wvTabSessionInitPromise;
@@ -197,13 +244,14 @@ class _TabSessionsMixin {
      *  recent first, MJT 2026-09-29); the reverse flag flips whichever it is. */
     _wvTabSessionSortDirInfo(mode: string, reverse: boolean): { asc: boolean; arrow: string; label: string } {
         const asc = mode === "name" ? !reverse : !!reverse;
-        const labels: any = {
-            created: ["Oldest first", "Newest first"],
-            name: ["A to Z", "Z to A"],
-            lastUsed: ["Least recent first", "Most recent first"],
+        // weavero.ftl weavero-session-sort-order, $order.
+        const orders: any = {
+            created: ["oldest", "newest"],
+            name: ["az", "za"],
+            lastUsed: ["leastRecent", "mostRecent"],
         };
-        const pair = labels[mode] || ["Ascending", "Descending"];
-        return { asc, arrow: asc ? "↑" : "↓", label: asc ? pair[0] : pair[1] };
+        const pair = orders[mode] || ["ascending", "descending"];
+        return { asc, arrow: asc ? "↑" : "↓", label: wvStr("weavero-session-sort-order", { order: asc ? pair[0] : pair[1] }) };
     }
 
     /** "Last used" = the last time the session was the active one (`lastUsed`,
@@ -258,12 +306,56 @@ class _TabSessionsMixin {
         return out;
     }
 
+    /** Zotero 11 pins the library tab of a window it opens fresh with no other
+     *  main window open (zoteroPane.js openInitialLibraryTab, `pinned:
+     *  _isFirstWindow`), and at startup that of a saved session's ONLY main
+     *  window, unless it has a pinned tab or the user unpinned that tab
+     *  (session.js pinOnlyWindowLibraryTab; pinning since zotero 0883f08887,
+     *  11.0-beta.5). Weavero's named sessions get a pin too, ONCE, by MJT's
+     *  rule rather than Zotero's (every session's first window, not only a
+     *  session of one window): the first time Weavero runs
+     *  on a Zotero that pins, each session's first window with a library comes
+     *  back with its library tab pinned (`pinHome`); the store then says so
+     *  (`zpin`), and every session saved afterwards keeps what the user had
+     *  (MJT 2026-11-22: "Apply the pin from Zotero the first time installed.
+     *  Then keep the user choice."). Guard: test/session-pins.spec.js. */
+    async _wvTabSessionMigrateZoteroPins(): Promise<boolean> {
+        const doc = this._wvTabSessionDoc;
+        if (!doc || doc.zpin || this._wvTabSessionReadOnly || !wvZoteroPinsTabs()) return false;
+        for (const s of doc.sessions || []) {
+            const first = (Array.isArray(s.windows) ? s.windows : []).find((w: any) => w && w.kind === "main" && !w.noLibrary);
+            if (!first) continue;
+            if (Array.isArray(first.libraryTabs) && first.libraryTabs.length) { if (first.libraryTabs[0]) first.libraryTabs[0].pinned = true; }
+            else first.pinHome = true;
+        }
+        doc.zpin = 1;
+        await this._wvTabSessionPersist();
+        return true;
+    }
+
     /** Atomic, serialized write of the current doc to disk (lib/store.ts). */
     _wvTabSessionPersist() {
         if (!this._wvTabSessionDoc) return Promise.resolve();
         if (this._wvTabSessionReadOnly) { Zotero.debug("[Weavero] tab-sessions persist skipped: store is read-only (unreadable at load)"); return Promise.resolve(); }
         this._wvTabSessionWriteChain = wvStoreWrite(this._wvTabSessionPath(), this._wvTabSessionDoc);
+        // Every session write passes here (the active id, a rename, a delete): the
+        // session bookmarks redraw when what they show changed (session-bookmarks.ts).
+        try { this._wvSessBmSessionsChanged(); } catch (e) {}
         return this._wvTabSessionWriteChain;
+    }
+
+    /** The same write, answering whether it reached the disk: `_wvTabSessionPersist`
+     *  resolves whatever happened (wvStoreWrite never rejects, and a read-only store
+     *  is skipped silently), so a caller that must not act on a write that failed --
+     *  Move to Session closes tabs only once their records are on disk -- asks here.
+     *  False for a read-only store. */
+    async _wvTabSessionPersistReport(): Promise<boolean> {
+        if (!this._wvTabSessionDoc || this._wvTabSessionReadOnly) return false;
+        const p = wvStoreWrite(this._wvTabSessionPath(), this._wvTabSessionDoc, { report: true });
+        this._wvTabSessionWriteChain = p;
+        try { this._wvSessBmSessionsChanged(); } catch (e) {}
+        const r = await p;
+        return !!(r && r.ok);
     }
 
     _wvTabSessionNewId() {
@@ -271,14 +363,15 @@ class _TabSessionsMixin {
             + Math.floor(Math.random() * 1e6).toString(36);
     }
 
-    /** Default "Session YYYY-MM-DD HH:MM". */
+    /** Default "Session YYYY-MM-DD HH:MM", in the UI language when created
+     *  (a stored name: nothing recognises it by its words). */
     _wvTabSessionDefaultName() {
         try {
             const d = new Date();
             const p = (n: number) => String(n).padStart(2, "0");
-            return "Session " + d.getFullYear() + "-" + p(d.getMonth() + 1) + "-"
-                + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
-        } catch (e) { return "Session"; }
+            return wvStr("weavero-session-default-name", { date: d.getFullYear() + "-" + p(d.getMonth() + 1) + "-"
+                + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) });
+        } catch (e) { return wvStr("weavero-session-unnamed"); }
     }
 
     // ---- Capture -----------------------------------------------------------
@@ -345,6 +438,19 @@ class _TabSessionsMixin {
         } catch (e) { return null; }
     }
 
+    /** A Weavero reader-window tab (`_wvWT.tabs`, unloaded ones too) -> record,
+     *  else null. Its title is "" (the window's strip keeps none worth saving). */
+    _wvTabSessionRecordFromWTTab(t: WvMvTab, selected: boolean) {
+        try {
+            const iid = t && t.itemID;
+            if (iid == null) return null;
+            const item = Zotero.Items.get(iid);
+            if (!item || !item.key) return null;
+            const base = (item.isNote && item.isNote()) ? "note" : "reader";
+            return this._wvTabSessionMakeRecord(base, "", item, selected, !!t.pinned, this._wvTabSessionTabGroupId(t));
+        } catch (e) { return null; }
+    }
+
     /** Capture one reader window's tabs. Weavero multi-tab windows expose
      *  `_wvWT.tabs` (covers UNLOADED tabs too); a plain native reader window
      *  falls back to its live `Zotero.Reader._readers` instance. */
@@ -354,13 +460,8 @@ class _TabSessionsMixin {
             const st = w && w._wvWT;
             if (st && Array.isArray(st.tabs) && st.tabs.length) {
                 for (const t of st.tabs) {
-                    const iid = t.itemID;
-                    if (iid == null) continue;
-                    const item = Zotero.Items.get(iid);
-                    if (!item || !item.key) continue;
-                    const base = (item.isNote && item.isNote()) ? "note" : "reader";
-                    tabs.push(this._wvTabSessionMakeRecord(base, "", item,
-                        st.activeId === t.id, !!t.pinned, this._wvTabSessionTabGroupId(t)));
+                    const rec = this._wvTabSessionRecordFromWTTab(t, st.activeId === t.id);
+                    if (rec) tabs.push(rec);
                 }
             } else {
                 const readers = (Zotero.Reader && Zotero.Reader._readers) || [];
@@ -410,6 +511,16 @@ class _TabSessionsMixin {
             // with its library view (pane.ts, "Hidden collections").
             const hc = (this as any)._wvHidCapture ? (this as any)._wvHidCapture(w) : undefined;
             if (hc) state.hiddenColl = hc;
+            // And which saved-search folders are closed there (search-folders.ts).
+            const sf = (this as any)._wvSfCapture ? (this as any)._wvSfCapture(w) : undefined;
+            if (sf) state.sfOpen = sf;
+            // And its Bookmarks pane: folded, height, Bookmarks only, open folders
+            // (bookmarks-pane.ts).
+            const bp = (this as any)._wvBmpCapture ? (this as any)._wvBmpCapture(w) : undefined;
+            if (bp) state.bmPane = bp;
+            // And its collections funnel, when it departs from the default (coll-funnel.ts).
+            const cf = (this as any)._wvCfCapture ? (this as any)._wvCfCapture(w) : undefined;
+            if (cf) state.collFunnel = cf;
             // And its custom title (tabs.ts, "custom title is part of the
             // window's own saved state").
             const ct = (this as any)._wvWindowCustomTitle ? (this as any)._wvWindowCustomTitle(w) : null;
@@ -447,8 +558,10 @@ class _TabSessionsMixin {
             if (!libs.length) out.noLibrary = true;
             // With their places: a second library tab came back next to the first
             // (transition test 2026-11-07). And Zotero's own pin of a library tab
-            // (getState `pinned`, zotero 49b48f5d08): a single pinned one is recorded too.
-            else if (libs.length > 1 || libs.some((t: any) => t.pinned)) out.libraryTabs = libs.map((t: any) => ({ type: "library", title: t.title || "", data: t.data, selected: t.selected, index: all.indexOf(t), pinned: t.pinned ? true : undefined }));
+            // (getState `pinned`, zotero 49b48f5d08): a single pinned one is recorded too,
+            // and one with its own Show Tab Name choice (`data.wvPinName`, tabs.ts
+            // _wvLibTabPinNameSet), which rides in its data like the rest.
+            else if (libs.length > 1 || libs.some((t: any) => t.pinned || (t.data && typeof t.data.wvPinName === "boolean"))) out.libraryTabs = libs.map((t: any) => ({ type: "library", title: t.title || "", data: t.data, selected: t.selected, index: all.indexOf(t), pinned: t.pinned ? true : undefined }));
         } catch (e) {}
         return out;
     }
@@ -515,11 +628,13 @@ class _TabSessionsMixin {
 
     /** Convert session tab records → Zotero_Tabs.getState() shape (resolving
      *  itemKey→itemID), for `Zotero_Tabs.restoreState` / the dev-window queue.
-     *  CRITICAL: `restoreState` uses the array index as each tab's index and
-     *  expects the LIBRARY tab at index 0 (its hook just renames the existing
-     *  one). Without it the first reader tab is added at index 0 → throws
-     *  "'index' should be an integer > 0" and the entire rebuild aborts (teardown
-     *  already happened → an emptied window). So we always prepend it. */
+     *  CRITICAL on Zotero 9/10: `restoreState` uses the array index as each
+     *  tab's index and expects the LIBRARY tab at index 0 (its hook just renames
+     *  the existing fixed one, tabs.js 10.0.8). Without it the first reader tab
+     *  is added at index 0 → throws "'index' should be an integer > 0" and the
+     *  entire rebuild aborts (teardown already happened → an emptied window).
+     *  So we always prepend it. On Zotero 11 a library record becomes a library
+     *  tab of its own (tabs.js restoreState.library), at any index. */
     _wvTabSessionToGetStateTabs(recs: any[], libraryTitle?: string) {
         let lt = libraryTitle;
         if (lt == null) {
@@ -715,6 +830,280 @@ class _TabSessionsMixin {
         } catch (e) { Zotero.debug("[Weavero] _wvTabSessionTrackingFlush err: " + e); }
     }
 
+    // ---- Session menus and Move Tab > Move to Session ----------------------
+    // MJT 2026-12-06 ("Can I add a bookmark to another tabs session" -> "Yes: Move
+    // Tab to > session"; plan work/move-tab-to-session-plan-2026-12-06.md). A tab,
+    // or the selected tabs, LEAVES this session and lands as the last, unselected
+    // tabs of the target session's first window; the target is never the active
+    // session (its stored windows mirror the live ones, sessions UI). Q1 "No second
+    // copy": a document the target already holds is not recorded twice, the tab
+    // still leaves. Q3 "All lists follow your sort": every session menu lists the
+    // sessions in the List All Tabs sort (_wvTabSessionMenuTargets).
+
+    /** The sessions a session menu lists, in the List All Tabs sort; the current
+     *  session and the auto slot left out unless `opts` places them
+     *  (lib/session-move.ts wvSessionTargets; the session-bookmark plan's picker
+     *  reuses it with `{ current: "first", auto: "last" }`). */
+    _wvTabSessionMenuTargets(opts?: WvSessionTargetOptions): WvSessionEntry[] {
+        return wvSessionTargets(this._wvTabSessionList(), this._wvTabSessionGetActiveId(),
+            (l: WvSessionEntry[]) => this._wvTabSessionSorted(l), opts);
+    }
+
+    /** One plain menuitem per session of `targets` into `popup`: its name, or
+     *  "Session" for an unnamed one (as Move Window to); no icon (Zotero's Move
+     *  entries have none). `onPick(id)` runs on the command -- resolve the live
+     *  plugin in it. The shared builder of every session submenu. `checkedId`:
+     *  the entry shown checked (the bookmark picker's current session, plan
+     *  session-bookmark §6: marked by its place and a check, no icon). */
+    _wvTabSessionMenuFill(doc: WvMvDoc, popup: Element, targets: readonly WvSessionEntry[], onPick: (id: string) => void, checkedId?: string | null): number {
+        let n = 0;
+        for (const s of targets) {
+            if (!s || typeof s.id !== "string") continue;
+            const mi = doc.createXULElement("menuitem");
+            if (typeof s.name === "string" && s.name) wvDataLabel(mi, s.name);
+            else wvL10n(mi, "weavero-menu-session-unnamed");
+            mi.setAttribute("data-wv-session-id", s.id);
+            if (checkedId && s.id === checkedId) { mi.setAttribute("type", "checkbox"); wvSetBoolAttr(mi, "checked", true); }
+            const sid = s.id;
+            mi.addEventListener("command", () => { try { onPick(sid); } catch (e) { Zotero.debug("[Weavero] session menu pick err: " + wvTabSessionErrText(e)); } });
+            popup.appendChild(mi);
+            n++;
+        }
+        return n;
+    }
+
+    /** The tabs of `tabIds` that may leave `win` for another session, in tab-bar
+     *  order (lib/session-move.ts wvSessionMovableIds): pinned tabs stay -- found
+     *  with `_wvTabIsPinned`, as Weavero's pins on Zotero 9/10 are a global list
+     *  that `t.pinned` misses -- and so do the People tab and library tabs. */
+    _wvMoveToSessionIds(win: WvMvWin, tabIds: readonly string[], isReader: boolean): string[] {
+        try {
+            const infos: WvMoveTabInfo[] = [];
+            if (isReader) {
+                for (const t of ((win && win._wvWT && win._wvWT.tabs) || [])) {
+                    infos.push({ id: String(t.id), type: t.type === "note" ? "note" : "reader", pinned: !!t.pinned });
+                }
+            }
+            else {
+                for (const t of ((win && win.Zotero_Tabs && win.Zotero_Tabs._tabs) || [])) {
+                    if (!t) continue;
+                    infos.push({ id: t.id, type: t.type, movable: t.movable, pinned: !!this._wvTabIsPinned(win, t) });
+                }
+            }
+            return wvSessionMovableIds(infos, (tabIds || []).map((x) => String(x)));
+        } catch (e) { return []; }
+    }
+
+    /** "Move to Session ▸" at the end of a tab's Move Tab submenu `movePopup` (main
+     *  window: after Zotero's own Move to New Window on 11, after the new-window
+     *  icon row on 9/10; reader window: after its targets). Rebuilt on every
+     *  opening; returns the menu, or null when hidden: sessions off, the store not
+     *  loaded yet (this opening starts the load, the next one has it), no other
+     *  session, or none of `tabIds` may leave. Both elements carry a `wv-` id (the
+     *  chrome sweep removes them whole) and `.wv-mv-extra` (the main window's
+     *  rebuild pass removes them); the menu is a `<menu>`, never a menuitem, so the
+     *  "last direct menuitem" anchor of that pass stays Zotero's own. */
+    _wvBuildMoveToSessionMenu(doc: WvMvDoc, movePopup: Element, srcWin: WvMvWin, tabIds: readonly string[], isReader: boolean): Element | null {
+        try {
+            for (const id of ["wv-mv-session-sep", "wv-mv-session"]) {
+                const old = doc.getElementById(id);
+                if (old) old.remove();
+            }
+            if (!this._wvGetEnableTabSessions()) return null;
+            if (!this._wvTabSessionDoc) {
+                try { this._wvTabSessionInit(); } catch (e) {}
+                return null;
+            }
+            const ids = this._wvMoveToSessionIds(srcWin, tabIds, isReader);
+            if (!ids.length) return null;
+            const targets = this._wvTabSessionMenuTargets();
+            if (!targets.length) return null;
+            const sep = doc.createXULElement("menuseparator");
+            sep.id = "wv-mv-session-sep";
+            sep.classList.add("wv-mv-extra");
+            const menu = doc.createXULElement("menu");
+            menu.id = "wv-mv-session";
+            menu.classList.add("wv-mv-extra");
+            wvL10n(menu, "weavero-menu-tab-move-to-session");
+            const pop = doc.createXULElement("menupopup");
+            pop.id = "wv-mv-session-popup";
+            // XUL popup events BUBBLE: this submenu's opening and closing would
+            // reach the tab menu's own handlers -- the reader window's rebuilds
+            // Move Tab on every popupshowing, tearing this submenu down as it
+            // opens. Stopped here, as the reader menu's Copy As does (src-ts-core.md;
+            // guard test/menu-bubble-guard.spec.js).
+            pop.addEventListener("popupshowing", (ev: Event) => { try { ev.stopPropagation(); } catch (e) {} });
+            pop.addEventListener("popuphidden", (ev: Event) => { try { ev.stopPropagation(); } catch (e) {} });
+            const win = srcWin;
+            const moving = ids.slice();
+            this._wvTabSessionMenuFill(doc, pop, targets, (sid: string) => {
+                const p = wvLivePlugin();
+                if (p) p._wvMoveTabsToSession(win, moving, sid, { isReader });
+            });
+            menu.appendChild(pop);
+            movePopup.appendChild(sep);
+            movePopup.appendChild(menu);
+            return menu;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvBuildMoveToSessionMenu err: " + wvTabSessionErrText(e));
+            return null;
+        }
+    }
+
+    /** Move tabs `tabIds` of `win` into session `sessionId` (never the active
+     *  one). Order of work, so that a tab is never lost nor left in two sessions:
+     *  1. refused while a switch or another move runs; a read-only store alerts
+     *     and closes nothing;
+     *  2. records from the live tabs, in tab-bar order (pinned, People and
+     *     library tabs stay); on a Zotero with its own windows the last tab of the
+     *     ONLY window is refused (its close would close Zotero's last window), as
+     *     Move Window to refuses the last main window;
+     *  3. appended to the target's first window, written and the write AWAITED
+     *     with its outcome; refused -> the records are taken back out of memory
+     *     (else the next tracking flush would write them while the tabs are still
+     *     here), an alert, nothing closes;
+     *  4. only then the tabs leave their groups and close -- with no history:
+     *     the document moved, it was not closed (Zotero's Reopen Closed Tab and
+     *     Reopen Closed Window, the reader window's own stack, the closed-in-series
+     *     buffer), and blind to Actions & Tags' close automation, as every Weavero
+     *     move between windows. The active session's tracking then re-captures
+     *     this workspace without them. */
+    async _wvMoveTabsToSession(win: WvMvWin, tabIds: readonly string[], sessionId: string, opts?: { isReader?: boolean }): Promise<WvMoveToSessionResult> {
+        const out: WvMoveToSessionResult = { moved: 0, skipped: 0, refused: "" };
+        if (this._wvTabSessionSwitching || this._wvMoveToSessionBusy) { out.refused = "busy"; return out; }
+        this._wvMoveToSessionBusy = true;
+        // A switch or a New Session asked while this move runs waits for it
+        // (_wvMoveToSessionSettled): run during the write, its flush recorded
+        // the tab in the session it leaves while the target got it too -- the
+        // document in two sessions -- and its teardown left the close step
+        // nothing to close (review 2026-12-06).
+        let settle: () => void = () => {};
+        this._wvMoveToSessionPending = new Promise<void>((r) => { settle = r; });
+        try {
+            await this._wvTabSessionInit();
+            if (this._wvDestroyed || !win || win.closed) { out.refused = "gone"; return out; }
+            if (this._wvTabSessionSwitching) { out.refused = "busy"; return out; }
+            const isReader = (opts && opts.isReader != null) ? !!opts.isReader : (!!win._wvWT && !win.Zotero_Tabs);
+            if (this._wvTabSessionReadOnly) {
+                this._wvMoveToSessionAlert(win, "weavero-tab-move-session-read-only");
+                out.refused = "read-only";
+                return out;
+            }
+            const sess: WvSessionRecord | undefined = this._wvTabSessionList().find((s: WvSessionEntry) => s && s.id === sessionId);
+            if (!sess || sessionId === this._wvTabSessionGetActiveId()) { out.refused = "target"; return out; }
+            const ids = this._wvMoveToSessionIds(win, tabIds, isReader);
+            const moving: WvMvMoving[] = [];
+            const tabs: WvMvTab[] = (isReader ? (win._wvWT && win._wvWT.tabs) : (win.Zotero_Tabs && win.Zotero_Tabs._tabs)) || [];
+            for (const t of tabs) {
+                if (!t || !ids.includes(String(t.id))) continue;
+                const rec: WvSessionTabRecord | null = isReader ? this._wvTabSessionRecordFromWTTab(t, false) : this._wvTabSessionRecordFromMainTab(t, null);
+                if (rec) moving.push({ tab: t, rec });
+            }
+            if (!moving.length) { out.refused = "nothing"; return out; }
+            if (!isReader && wvNativeWindows()) {
+                const goneIds = new Set(moving.map((m) => String(m.tab.id)));
+                const left = tabs.filter((t) => t && !goneIds.has(String(t.id)));
+                if (!left.length && (Zotero.getMainWindows() || []).length < 2) {
+                    this._wvMoveToSessionAlert(win, "weavero-tab-move-session-last-window");
+                    out.refused = "last-window";
+                    return out;
+                }
+            }
+            const res = wvSessionAppendRecords(sess, moving.map((m) => m.rec), { dedupe: true });
+            const prevModified = sess.modified;
+            sess.modified = Date.now();
+            const ok = await this._wvTabSessionPersistReport();
+            if (!ok) {
+                wvSessionUndoAppend(sess, res);
+                sess.modified = prevModified;
+                // A tracking flush may have written the doc while this write ran:
+                // put the file back in line with memory.
+                try { this._wvTabSessionPersist(); } catch (e) {}
+                this._wvMoveToSessionAlert(win, "weavero-tab-move-session-read-only");
+                out.refused = "write";
+                return out;
+            }
+            // The target deleted while the write ran: its delete wrote the store
+            // after this write, without the records -- closing the tabs now would
+            // lose them. They stay; nothing moved.
+            if (!this._wvTabSessionList().includes(sess)) { out.refused = "target"; return out; }
+            out.skipped = res.skipped.length;
+            if (!win.closed) this._wvMoveToSessionClose(win, moving, isReader);
+            out.moved = moving.length;
+            try { this._wvTabsMenuRefreshOpenPanel(); } catch (e) {}
+            return out;
+        } catch (e) {
+            Zotero.debug("[Weavero] _wvMoveTabsToSession err: " + wvTabSessionErrText(e));
+            out.refused = out.refused || "error";
+            return out;
+        } finally {
+            this._wvMoveToSessionBusy = false;
+            this._wvMoveToSessionPending = null;
+            settle();
+        }
+    }
+
+    /** Resolves once no Move to Session runs (at once when none does). A switch
+     *  and a New Session wait here before they flush and tear down, so a move's
+     *  write and close are never cut in two. Bounded: a move held by a prompt
+     *  left open does not hold a switch for good. */
+    async _wvMoveToSessionSettled(): Promise<void> {
+        const p: Promise<void> | null = this._wvMoveToSessionPending || null;
+        if (p === null) return;
+        await Promise.race([p, wvSleep(15000)]);
+    }
+
+    /** Move to Session's alerts (weavero.ftl). `_wvPromptOverride` is the guard
+     *  spec's stand-in for Services.prompt (test/move-tab-to-session.spec.js). */
+    _wvMoveToSessionAlert(win: WvMvWin, msgId: string) {
+        try {
+            const ps = this._wvPromptOverride || Services.prompt;
+            ps.alert(win, "Weavero", wvStr(msgId));
+        } catch (e) { Zotero.debug("[Weavero] Move to Session alert err: " + wvTabSessionErrText(e)); }
+    }
+
+    /** Step 4 of `_wvMoveTabsToSession`: the tabs, now recorded in their target,
+     *  leave their groups and close without history. A group's membership goes
+     *  by the moved tab's own stamp; the group's item-key shadow only when no
+     *  other open tab shows the document (a twin left behind keeps its group:
+     *  `_wvForgetTabGroupForItem` clears every tab of the item). */
+    _wvMoveToSessionClose(win: WvMvWin, moving: readonly WvMvMoving[], isReader: boolean) {
+        const goneIds = new Set(moving.map((m) => String(m.tab.id)));
+        const itemOf = (t: WvMvTab) => (t && t.data && t.data.itemID != null) ? t.data.itemID : (t ? t.itemID : undefined);
+        for (const m of moving) {
+            try { if (this._wvTabGroupStamp(m.tab)) this._wvTabGroupSetStamp(m.tab, null); } catch (e) {}
+        }
+        for (const m of moving) {
+            const iid = itemOf(m.tab);
+            if (iid == null) continue;
+            let twin = false;
+            try {
+                this._wvTabGroupForEachOpenTab((t: WvMvTab) => {
+                    if (!twin && t && !goneIds.has(String(t.id)) && itemOf(t) === iid) twin = true;
+                });
+            } catch (e) {}
+            if (!twin) { try { this._wvForgetTabGroupForItem(iid); } catch (e) {} }
+        }
+        const ids = moving.map((m) => String(m.tab.id));
+        if (isReader) {
+            for (const id of ids) {
+                try { this._wvWTCloseTab(win, id, { noHistory: true }); } catch (e) {}
+            }
+            return;
+        }
+        const Z = win.Zotero_Tabs;
+        if (!Z) return;
+        try { this._wvBlindAutomationTabClose(ids); } catch (e) {}
+        // Zotero 11 takes `skipHistory` (tabs.js close; with it, closing a
+        // window's last tab adds no closed window either). Zotero 9/10 has no such
+        // option: Weavero trims the history the close pushed, as the split view's
+        // follow does (tab-split-follow.ts).
+        const hist = Array.isArray(Z._history) ? Z._history.length : -1;
+        try { Z.close(ids, { skipHistory: true, skipFocus: true }); }
+        catch (e) { Zotero.debug("[Weavero] Move to Session close err: " + wvTabSessionErrText(e)); }
+        try { if (hist >= 0 && Array.isArray(Z._history) && Z._history.length > hist) Z._history.length = hist; } catch (e) {}
+    }
+
     // ---- Restore (switch = reconstruct the saved window topology) ----------
 
     /** Tear down the current workspace: close session-spawned (managed) extra
@@ -757,14 +1146,23 @@ class _TabSessionsMixin {
         const before = S.getLastClosed ? S.getLastClosed() : null;
         await (this as any)._wvCloseQuietly(wins.filter((w: any) => w !== keep));
         const Z: any = keep.Zotero_Tabs;
-        // A library tab Zotero holds pinned can't be closed (and the one kept
-        // would carry its pin into a session without it): unpin them first; the
+        // The library tab that stays: the window's FIRST, chosen before the unpin
+        // below, which puts each unpinned tab after the pins still left (tabs.js
+        // setPinned) -- with two pinned library tabs the second became the first,
+        // stayed, and the window lost "zotero-pane" (2026-11-27, guard:
+        // test/pin-name-library-tabs.spec.js; later specs select that id).
+        let home = Z._tabs.find((t: any) => wvIsLibraryTabID(t.id));
+        // Zotero keeps a pinned tab from the USER's close only (tabs.js
+        // _isClosable; close() itself would close it), but the tab kept would
+        // carry its pin into a session without it: unpin them first; the
         // session's own records pin again what they held (_wvTabSessionReconstructNative).
         if (typeof Z.setPinned === "function") {
             for (const t of Z._tabs.slice()) { if (t && t.pinned) { try { Z.setPinned(t.id, false); } catch (_) {} } }
         }
-        if (!Z._tabs.some((t: any) => wvIsLibraryTabID(t.id))) await wvOpenLibraryView(keep);
-        const home = Z._tabs.find((t: any) => wvIsLibraryTabID(t.id));
+        if (!home) {
+            await wvOpenLibraryView(keep);
+            home = Z._tabs.find((t: any) => wvIsLibraryTabID(t.id));
+        }
         if (home) Z.select(home.id);
         const ids = Z._tabs.filter((t: any) => t !== home).map((t: any) => t.id);
         try { (this as any)._wvBlindAutomationTabClose(ids); } catch (_) {}
@@ -786,7 +1184,7 @@ class _TabSessionsMixin {
             if (tabs.length && !tabs.some((t: any) => t.selected)) tabs[0].selected = true;
         }
         else if (Array.isArray(rec.libraryTabs) && rec.libraryTabs.length) tabs.splice(0, 1, ...rec.libraryTabs);
-        const wvMainState = { collection: rec.collection, columnPrefs: rec.columnPrefs, hiddenColl: rec.hiddenColl, title: rec.title || rec.name, tagsAuto: rec.tagsAuto, pinnedPane: rec.pinnedPane, paneOpen: rec.paneOpen,
+        const wvMainState = { collection: rec.collection, columnPrefs: rec.columnPrefs, hiddenColl: rec.hiddenColl, sfOpen: rec.sfOpen, bmPane: rec.bmPane, collFunnel: rec.collFunnel, title: rec.title || rec.name, tagsAuto: rec.tagsAuto, pinnedPane: rec.pinnedPane, paneOpen: rec.paneOpen,
             glyph: rec.glyph, glyphPicked: rec.glyphPicked, paneSizes: rec.paneSizes };
         return { kind: first ? "main-anchor" : "main-dev", tabs, geom: rec.geom || null, wvMainState };
     }
@@ -801,6 +1199,7 @@ class _TabSessionsMixin {
         if (swapGroups) {
             try {
                 P._wvTabGroupRestoreGuard = true;
+                P._wvStartupGuard = false;   // this session's guard now, not the start's
                 P._tabGroupsSet(JSON.parse(JSON.stringify(tabGroups)));
             } catch (e) { Zotero.debug("[Weavero] reconstruct group-swap err: " + e); }
         }
@@ -810,7 +1209,7 @@ class _TabSessionsMixin {
         await P._wvWindowsTransfer({
             windows: list.map((w: any) => this._wvTabSessionStoredWindow(w, w === first)),
             focused: { kind: "anchor" },
-        }, { focus: true });
+        }, { focus: true, open: true });
         // The window that stayed held another session's own state until now.
         try { await this._wvTabSessionApplyMainState(keep, first || {}); } catch (_) {}
         // Its other library tabs: the fill places documents, a library tab is there.
@@ -818,18 +1217,28 @@ class _TabSessionsMixin {
             const libs = (first && first.libraryTabs) || [];
             const KZ: any = keep.Zotero_Tabs;
             const pinsAPI = typeof KZ.setPinned === "function";
+            // The window that stayed keeps its first library tab, the session's first.
+            // Found BEFORE the others join: a pinned one added goes before it while it
+            // is unpinned, and the search then took that one for it and left the
+            // first unpinned (2026-11-27, two pinned library tabs; guard:
+            // test/pin-name-library-tabs.spec.js).
+            const home = KZ._tabs.find((x: any) => x && wvIsLibraryTabID(x.id));
+            // Its Show Tab Name choice is the session's for it, or none: it still held
+            // the one of the session it leaves (tabs.ts _wvLibTabPinNameSet).
+            if (home) { try { P._wvLibTabPinNameSet(home, P._wvLibTabPinNameOwn(libs[0] || null)); } catch (_) {} }
+            // Zotero's own pin from the session's record (the teardown unpinned it), or
+            // the one-time pin of a session saved before Zotero pinned
+            // (_wvTabSessionMigrateZoteroPins). First, so the pins keep the saved order.
+            if (pinsAPI && home && !home.pinned && ((libs[0] && libs[0].pinned) || (first && first.pinHome))) {
+                try { KZ.setPinned(home.id, true); } catch (_) {}
+            }
             for (const t of libs.slice(1)) {
-                const at: any = { type: "library-unloaded", title: t.title || "", data: t.data || {}, select: !!t.selected };
+                // A copy: from now on the tab's data is its own, not the stored session's.
+                const at: any = { type: "library-unloaded", title: t.title || "", data: Object.assign({}, t.data || {}), select: !!t.selected };
                 if (Number.isInteger(t.index)) at.index = Math.min(t.index, KZ._tabs.length);
                 const r: any = KZ.add(at);
                 const nid = r && (r.id || (typeof r === "string" ? r : null));
                 if (pinsAPI && t.pinned && nid) { try { KZ.setPinned(nid, true); } catch (_) {} }
-            }
-            // The window that stayed keeps its first library tab: Zotero's own pin
-            // from the session's record (the teardown unpinned it).
-            if (pinsAPI && libs[0] && libs[0].pinned) {
-                const home = KZ._tabs.find((x: any) => x && wvIsLibraryTabID(x.id));
-                if (home && !home.pinned) { try { KZ.setPinned(home.id, true); } catch (_) {} }
             }
         } catch (e) { Zotero.debug("[Weavero] reconstruct library tabs err: " + e); }
         if (swapGroups) {
@@ -906,6 +1315,13 @@ class _TabSessionsMixin {
             // gives the reused anchor THIS session's set), so the saved
             // collection is selected in the filtered tree.
             try { if ((this as any)._wvHidRestore) await (this as any)._wvHidRestore(w, entry.hiddenColl || null); } catch (_) {}
+            // The session's closed saved-search folders (absent = all open), same rule.
+            try { if ((this as any)._wvSfRestore) (this as any)._wvSfRestore(w, entry.sfOpen || null); } catch (_) {}
+            // The session's Bookmarks pane (absent = the defaults), same rule.
+            try { if ((this as any)._wvBmpRestore) (this as any)._wvBmpRestore(w, entry.bmPane || null); } catch (_) {}
+            // The session's collections funnel (absent = the default), same rule; before the
+            // collection is selected, so it is selected in the filtered tree.
+            try { if ((this as any)._wvCfRestore) await (this as any)._wvCfRestore(w, entry.collFunnel || null); } catch (_) {}
             // Custom title, same rule (absent = the default "Window N").
             try {
                 const want = entry.title || "";
@@ -1008,6 +1424,7 @@ class _TabSessionsMixin {
         if (swapGroups) {
             try {
                 (this as any)._wvTabGroupRestoreGuard = true;
+                this._wvStartupGuard = false;   // this session's guard now, not the start's
                 (this as any)._tabGroupsSet(JSON.parse(JSON.stringify(tabGroups)));
             } catch (e) { Zotero.debug("[Weavero] reconstruct group-swap err: " + e); }
         }
@@ -1034,7 +1451,7 @@ class _TabSessionsMixin {
                     tabs: this._wvTabSessionToGetStateTabs(m.tabs),
                     // Carried into the spawned window so it restores its OWN
                     // collection + items-tree columns/sort, not the anchor's.
-                    wvMainState: { collection: m.collection, columnPrefs: m.columnPrefs, hiddenColl: m.hiddenColl, title: m.title, tagsAuto: m.tagsAuto, pinnedPane: m.pinnedPane, paneOpen: m.paneOpen },
+                    wvMainState: { collection: m.collection, columnPrefs: m.columnPrefs, hiddenColl: m.hiddenColl, sfOpen: m.sfOpen, bmPane: m.bmPane, collFunnel: m.collFunnel, title: m.title, tagsAuto: m.tagsAuto, pinnedPane: m.pinnedPane, paneOpen: m.paneOpen },
                     // Placement (2026-07-15) — the spawn path applies it;
                     // entries without one (legacy sessions) get maximized
                     // there instead of the tiny default window.
@@ -1084,6 +1501,11 @@ class _TabSessionsMixin {
      *  the target → make the target the active (tracked) session. */
     async _wvTabSessionSwitch(id: string) {
         await this._wvTabSessionInit();
+        try { await this._wvTabSessionMigrateZoteroPins(); } catch (e) { Zotero.debug("[Weavero] session pin migration err: " + e); }
+        // A Move to Session under way finishes first (its write, then its close).
+        // No await from here to the `_wvTabSessionSwitching` flag below, so no move
+        // starts in between: a move asked later sees the flag and refuses.
+        await this._wvMoveToSessionSettled();
         const sess = this._wvTabSessionList().find((s: any) => s.id === id);
         if (!sess) return;
         // Copy the target topology BEFORE any flush/autosave rewrites window
@@ -1129,7 +1551,7 @@ class _TabSessionsMixin {
     // ---- Small UI helpers --------------------------------------------------
 
     _wvTabSessionTabCountLabel(n: number) {
-        return n + (n === 1 ? " tab" : " tabs");
+        return wvStr("weavero-tabs-tab-count", { count: n });
     }
 
     /** "N windows · M tabs" (windows part omitted when unknown/1-and-
@@ -1138,7 +1560,7 @@ class _TabSessionsMixin {
     _wvTabSessionCountsLabel(nWins: number, nTabs: number) {
         const tabs = this._wvTabSessionTabCountLabel(nTabs);
         if (!nWins || nWins < 1) return tabs;
-        return nWins + (nWins === 1 ? " window" : " windows") + " · " + tabs;
+        return wvStr("weavero-window-count", { count: nWins }) + " · " + tabs;
     }
 
     _wvTabSessionCountWindows(s: any) {
@@ -1153,6 +1575,7 @@ class _TabSessionsMixin {
      *  suppressed during the rebuild. */
     async _wvTabSessionNewEmpty(win: any) {
         await this._wvTabSessionInit();
+        await this._wvMoveToSessionSettled();   // as _wvTabSessionSwitch: a move under way finishes first
         const activeId = this._wvTabSessionGetActiveId();
         this._wvTabSessionSwitching = true;   // suppress tracking during teardown/rebuild
         this._wvTabSessionTrackingCancel();
@@ -1202,8 +1625,8 @@ class _TabSessionsMixin {
             const sess = this._wvTabSessionList().find((s: any) => s.id === id);
             if (!sess) return;
             const valObj = { value: sess.name || "" };
-            const ok = Services.prompt.prompt(win, "Rename Session",
-                "Session name:", valObj, null, {});
+            const ok = Services.prompt.prompt(win, wvStr("weavero-session-rename-title"),
+                wvStr("weavero-session-rename-label"), valObj, null, {});
             if (!ok) return;
             const name = (valObj.value || "").trim();
             if (name) this._wvTabSessionRename(id, name);
@@ -1214,8 +1637,8 @@ class _TabSessionsMixin {
         try {
             const sess = this._wvTabSessionList().find((s: any) => s.id === id);
             if (!sess) return;
-            const ok = Services.prompt.confirm(win, "Delete Session",
-                "Delete the saved session “" + sess.name + "”?");
+            const ok = Services.prompt.confirm(win, wvStr("weavero-session-delete-title"),
+                wvStr("weavero-session-delete-confirm", { name: String(sess.name) }));
             if (!ok) return;
             this._wvTabSessionDelete(id);
         } catch (e) { Zotero.debug("[Weavero] _wvTabSessionConfirmDelete err: " + e); }
@@ -1262,7 +1685,7 @@ class _TabSessionsMixin {
                 ".wv-sessmenu-dot {",
                 "  width: 15px; height: 15px; flex: 0 0 auto; box-sizing: border-box;",
                 "  display: inline-flex; align-items: center; justify-content: center;",
-                "  border-radius: 4px; background: rgb(214,158,46); color: #fff;",
+                "  border-radius: 4px; background: rgb(" + WV_SESSION_AMBER_RGB + "); color: #fff;",
                 "  font-family: Georgia, 'Times New Roman', serif; font-weight: 700;",
                 "  font-style: italic; font-size: 11px; line-height: 1;",
                 "}",
@@ -1349,16 +1772,16 @@ class _TabSessionsMixin {
                 // header + box read as one connected unit (Tab-Stash style). The
                 // windows inside the body are grouped by header + indentation (no line).
                 ".wv-sessscope {",
-                "  border: 1.5px solid rgba(214,158,46,0.7);",
+                "  border: 1.5px solid rgba(" + WV_SESSION_AMBER_RGB + ",0.7);",
                 "  border-radius: 6px; overflow: hidden;",
                 "  margin: 4px 6px 6px 2px;",
                 "}",
                 ".wv-sessscope > .wv-cursess-header,",
                 ".wv-sessscope > .wv-sessmenu-row {",
                 "  margin: 0; border-radius: 0; padding: 5px 8px;",
-                "  background: rgba(214,158,46,0.20);",
+                "  background: rgba(" + WV_SESSION_AMBER_RGB + ",0.20);",
                 "}",
-                ".wv-sessscope > .wv-sessmenu-row:hover { background: rgba(214,158,46,0.32); }",
+                ".wv-sessscope > .wv-sessmenu-row:hover { background: rgba(" + WV_SESSION_AMBER_RGB + ",0.32); }",
                 // The session body scrolls inside the box when tall, so the title bar
                 // stays put and the Sessions list below the box stays reachable.
                 ".wv-sess-body { padding: 5px 7px; max-height: 55vh; overflow-y: auto; }",
@@ -1400,13 +1823,13 @@ class _TabSessionsMixin {
             const hdr = wvHtmlEl(doc, "div", "wv-cursess-header" + (sess ? " wv-sessmenu-active" : " wv-cursess-unsaved"));
             const dot = wvHtmlEl(doc, "span");
             dot.className = "wv-sessmenu-dot";
-            dot.textContent = "S";
+            dot.textContent = wvStr("weavero-session-dot");
             hdr.appendChild(dot);
             // Name first, then the "Current session" tag (right-aligned) — mirrors
             // the saved-session rows' name-left / meta-right layout.
             const label = wvHtmlEl(doc, "span");
             label.className = "wv-cursess-label";
-            label.textContent = sess ? (sess.name || this._wvTabSessionDefaultName()) : "Current session";
+            label.textContent = sess ? (sess.name || this._wvTabSessionDefaultName()) : wvStr("weavero-session-current");
             hdr.appendChild(label);
             // Tab count — like the saved-session rows, but a LIVE count of the
             // current workspace (main-window content tabs + reader-window tabs) so
@@ -1433,8 +1856,8 @@ class _TabSessionsMixin {
             // Only an ACTIVE session can be renamed; with none, no promise
             // and no empty menu (pre-release review 2026-10-05).
             if (sess) {
-                hdr.setAttribute("title", "Right-click to rename this session"
-                    + (createdFull ? "\nCreated: " + createdFull : ""));
+                hdr.setAttribute("title", wvStr("weavero-session-current-tip")
+                    + (createdFull ? "\n" + wvStr("weavero-session-created", { date: createdFull }) : ""));
                 hdr.style.cursor = "context-menu";
             }
             hdr.addEventListener("contextmenu", (e: any) => {
@@ -1464,7 +1887,7 @@ class _TabSessionsMixin {
 
             const header = wvHtmlEl(doc, "div");
             header.className = "wv-sessmenu-header";
-            const hTitle = wvHtmlEl(doc, "span", "wv-sessmenu-header-title", "Sessions", header);
+            const hTitle = wvHtmlEl(doc, "span", "wv-sessmenu-header-title", wvStr("weavero-session-header"), header);
             // Sort control at the header's right, the annotations pane's
             // pattern (MJT 2026-09-29, "like the annotations pane"): a
             // dropdown chip naming the kind (menu: Created / Name / Last used)
@@ -1474,7 +1897,7 @@ class _TabSessionsMixin {
             const sortRev = this._wvTabSessionSortReverse();
             const dirInfo = this._wvTabSessionSortDirInfo(sortMode, sortRev);
             const drop = wvHtmlEl(doc, "button", "wv-sessmenu-sortdrop");
-            drop.setAttribute("title", "Sort sessions");
+            drop.setAttribute("title", wvStr("weavero-session-sort-button"));
             drop.setAttribute("data-wv-sort", sortMode + (sortRev ? " reversed" : ""));
             const dropLab = wvHtmlEl(doc, "span", undefined, this._wvTabSessionSortLabel(sortMode), drop);
             const caret = wvHtmlEl(doc, "span", "wv-sessmenu-sortcaret", "▾");   // ▾
@@ -1488,7 +1911,7 @@ class _TabSessionsMixin {
             });
             header.appendChild(drop);
             const dir = wvHtmlEl(doc, "button", "wv-sessmenu-sortdir", dirInfo.arrow);
-            dir.setAttribute("title", dirInfo.label + " (click to reverse)");
+            dir.setAttribute("title", wvStr("weavero-session-sort-direction", { order: dirInfo.label }));
             dir.setAttribute("data-wv-dir", dirInfo.asc ? "asc" : "desc");
             dir.addEventListener("click", (e: any) => {
                 try {
@@ -1507,9 +1930,9 @@ class _TabSessionsMixin {
             // workspace as a new current session; the session you were in stays
             // saved in the list behind you.
             const save = wvHtmlEl(doc, "div", "wv-sessmenu-row");
-            save.setAttribute("title", "Open a fresh, empty workspace as a new session (the current session stays saved below)");
+            save.setAttribute("title", wvStr("weavero-session-new", null, "title"));
             const plus = wvHtmlEl(doc, "span", "wv-sessmenu-glyph", "+", save);
-            const saveName = wvHtmlEl(doc, "span", "wv-sessmenu-name", "New session", save);
+            const saveName = wvHtmlEl(doc, "span", "wv-sessmenu-name", wvStr("weavero-session-new"), save);
             save.addEventListener("click", (e: any) => {
                 try {
                     e.stopPropagation();
@@ -1522,6 +1945,10 @@ class _TabSessionsMixin {
 
             const activeId = this._wvTabSessionGetActiveId();
             const expandedSet = this._wvTabSessionExpanded || (this._wvTabSessionExpanded = new Set());
+            // The same words on every row: formatted once per render.
+            const dotLetter = wvStr("weavero-session-dot");
+            const tipCurrent = wvStr("weavero-session-row-current");
+            const tipSwitch = wvStr("weavero-session-row-switch");
             const mkRow = (s: any, autoSlot: boolean) => {
                 const isActive = s.id === activeId;
                 const n = this._wvTabSessionCountTabs(s);
@@ -1534,17 +1961,15 @@ class _TabSessionsMixin {
                 // last used (MJT 2026-09-29), in Zotero's Date Added format.
                 const createdFull = this._wvTabSessionDateLabel(s.created, false);
                 const usedFull = this._wvTabSessionDateLabel(this._wvTabSessionUsedAt(s), false);
-                row.setAttribute("title", (isActive
-                    ? "Current session — updates automatically as you open & close tabs"
-                    : "Switch to this session")
-                    + (createdFull ? "\nCreated: " + createdFull : "")
-                    + (usedFull ? "\nLast used: " + usedFull : ""));
+                row.setAttribute("title", (isActive ? tipCurrent : tipSwitch)
+                    + (createdFull ? "\n" + wvStr("weavero-session-created", { date: createdFull }) : "")
+                    + (usedFull ? "\n" + wvStr("weavero-session-last-used", { date: usedFull }) : ""));
                 const sid = s.id;
                 // Disclosure twisty (expand to see the tabs). Empty spacer when 0 tabs.
                 const tw = wvHtmlEl(doc, "span", "wv-sessmenu-twisty");
                 if (n > 0) {
                     tw.textContent = expanded ? "▾" : "▸";   // ▾ / ▸
-                    tw.setAttribute("title", expanded ? "Collapse" : "Show tabs");
+                    tw.setAttribute("title", wvStr("weavero-session-twisty", { state: expanded ? "expanded" : "collapsed" }));
                     tw.addEventListener("click", (e: any) => {
                         try {
                             e.stopPropagation();   // toggle only — don't switch the session
@@ -1556,14 +1981,14 @@ class _TabSessionsMixin {
                 row.appendChild(tw);
                 const dot = wvHtmlEl(doc, "span");
                 dot.className = "wv-sessmenu-dot";
-                dot.textContent = "S";
+                dot.textContent = dotLetter;
                 row.appendChild(dot);
                 const name = wvHtmlEl(doc, "span");
                 name.className = "wv-sessmenu-name";
-                name.textContent = s.name || "Untitled session";
+                name.textContent = s.name || wvStr("weavero-session-untitled");
                 // Sorting on a date: that date under the name (MJT 2026-09-29),
                 // short form (time only when today), as the annotations pane.
-                const dateKind = sortMode === "created" ? "Created" : sortMode === "lastUsed" ? "Last used" : "";
+                const dateKind = sortMode === "created" || sortMode === "lastUsed" ? sortMode : "";
                 const dateShort = dateKind
                     ? this._wvTabSessionDateLabel(sortMode === "created" ? s.created : this._wvTabSessionUsedAt(s), true) : "";
                 if (dateShort) {
@@ -1571,14 +1996,14 @@ class _TabSessionsMixin {
                     box.appendChild(name);
                     const date = wvHtmlEl(doc, "span");
                     date.className = "wv-sessmenu-date";
-                    date.textContent = dateKind + " " + dateShort;
+                    date.textContent = wvStr("weavero-session-date-line", { sort: dateKind, date: dateShort });
                     box.appendChild(date);
                     row.appendChild(box);
                 }
                 else row.appendChild(name);
                 const count = wvHtmlEl(doc, "span");
                 count.className = "wv-sessmenu-count";
-                const suffix = autoSlot ? " · auto" : "";
+                const suffix = autoSlot ? " · " + wvStr("weavero-session-auto-tag") : "";
                 count.textContent = this._wvTabSessionCountsLabel(this._wvTabSessionCountWindows(s), n) + suffix;
                 row.appendChild(count);
                 row.addEventListener("click", (e: any) => {
@@ -1651,7 +2076,7 @@ class _TabSessionsMixin {
                 if (item.getDisplayTitle) return item.getDisplayTitle();
             }
         } catch (e) {}
-        return rec.title || rec.itemKey || "Untitled";
+        return rec.title || rec.itemKey || wvStr("weavero-session-tab-untitled");
     }
 
     /** Render a session's tabs under its row, grouped by window — using the SAME
@@ -1666,8 +2091,8 @@ class _TabSessionsMixin {
                 const recs = w.tabs || [];
                 if (!recs.length) continue;
                 let label: string;
-                if (w.kind === "reader") { readerN++; label = w.name || (readerN > 1 ? "Reader window " + readerN : "Reader window"); }
-                else { mainN++; label = w.name || ("Window " + mainN); }
+                if (w.kind === "reader") { readerN++; label = w.name || (readerN > 1 ? wvStr("weavero-window-reader-default-name-numbered", { number: readerN }) : wvStr("weavero-window-reader-default-name")); }
+                else { mainN++; label = w.name || wvStr("weavero-window-default-name", { number: mainN }); }
                 const tabs: any[] = [];
                 for (const rec of recs) {
                     const id = Zotero.Items.getIDFromLibraryAndKey(rec.libraryID, rec.itemKey);
@@ -1683,16 +2108,19 @@ class _TabSessionsMixin {
                         },
                     });
                 }
-                // Every main window has an implicit "My Library" home tab that the
-                // session snapshot doesn't store — synthesize it so the saved view
-                // leads with it, matching the live all-windows list. (Reader windows
-                // have no home tab.) Clicking it focuses the library in the current
-                // main window.
+                // A "My Library" row ahead of a main window's documents, as the live
+                // all-windows list shows its library tab. On Zotero 9/10 every main
+                // window has its one fixed library tab (tabs.js 10.0.8, 'zotero-pane'),
+                // which the session snapshot doesn't store. On Zotero 11 a window can
+                // have none (its record says `noLibrary`, _wvTabSessionLibraryFields)
+                // or several -- yet the row is added for every main window record
+                // (a known gap, work/TODO.md 2026-11-25). Reader windows have none.
+                // Clicking it focuses the library in the first main window.
                 let libraryTab: any = null;
                 if (w.kind !== "reader") {
                     const live = Zotero.getMainWindows()[0];
                     libraryTab = {
-                        title: "My Library",
+                        title: Zotero.getString("pane.collections.library"),
                         iconFullClass: (((this as any)._wvAnchorLibIconClass(live) || "icon icon-css icon-library") + " tab-icon").replace(/\s+/g, " ").trim(),
                         onClick: () => {
                             try {
@@ -1743,7 +2171,7 @@ class _TabSessionsMixin {
                                 const rec: any = sec.wvRec;
                                 mk("weavero-menu-window-rename", () => {
                                     lp._wvShowRenameDialog(doc.defaultView, {
-                                        title: "Rename Window",
+                                        title: wvStr("weavero-window-rename-title"),
                                         name: rec.name || "",
                                         placeholder: sec.label,
                                         swatches: [],
@@ -1758,8 +2186,12 @@ class _TabSessionsMixin {
                                     });
                                 });
                                 try {
-                                    const others = (lp._wvTabSessionNamedList ? lp._wvTabSessionNamedList() : [])
-                                        .filter((s: any) => s && s.id !== sess.id);
+                                    // In the List All Tabs sort, as every session menu
+                                    // (MJT 2026-12-06: "All lists follow your sort").
+                                    // This one keeps the active session: a record moved
+                                    // there is spawned live (below).
+                                    const others = lp._wvTabSessionSorted((lp._wvTabSessionNamedList ? lp._wvTabSessionNamedList() : [])
+                                        .filter((s: WvSessionEntry) => s && s.id !== sess.id));
                                     if (others.length) {
                                         const mv = doc.createXULElement("menu");
                                         wvL10n(mv, "weavero-menu-window-move-to");
@@ -1805,8 +2237,8 @@ class _TabSessionsMixin {
                                                             kind: isReader ? "reader" : "main",
                                                             tabs, count: tabs.length,
                                                             geom: rec.geom || null, glyph: null,
-                                                            wvMainState: (rec.collection || rec.columnPrefs || rec.hiddenColl || rec.title || typeof rec.tagsAuto === "boolean" || rec.pinnedPane || rec.paneOpen)
-                                                                ? { collection: rec.collection, columnPrefs: rec.columnPrefs, hiddenColl: rec.hiddenColl, title: rec.title, tagsAuto: rec.tagsAuto, pinnedPane: rec.pinnedPane, paneOpen: rec.paneOpen } : null,
+                                                            wvMainState: (rec.collection || rec.columnPrefs || rec.hiddenColl || rec.sfOpen || rec.bmPane || rec.collFunnel || rec.title || typeof rec.tagsAuto === "boolean" || rec.pinnedPane || rec.paneOpen)
+                                                                ? { collection: rec.collection, columnPrefs: rec.columnPrefs, hiddenColl: rec.hiddenColl, sfOpen: rec.sfOpen, bmPane: rec.bmPane, collFunnel: rec.collFunnel, title: rec.title, tagsAuto: rec.tagsAuto, pinnedPane: rec.pinnedPane, paneOpen: rec.paneOpen } : null,
                                                             sessionId: activeId, savedAt: Date.now(),
                                                         });
                                                         p2._wvSavedWindowsPersist();
@@ -1831,7 +2263,7 @@ class _TabSessionsMixin {
                                     try {
                                         const n = (rec.tabs || []).length;
                                         const ok = Services.prompt.confirm(doc.defaultView, "Weavero",
-                                            "Remove this window (" + n + " tab" + (n === 1 ? "" : "s") + ") from “" + (sess.name || "Session") + "”?");
+                                            wvStr("weavero-session-remove-window-confirm", { count: n, name: sess.name || wvStr("weavero-session-unnamed") }));
                                         if (!ok) return;
                                         sess.windows = (sess.windows || []).filter((x: any) => x !== rec);
                                         const p2: any = live();
@@ -1895,6 +2327,9 @@ class _TabSessionsMixin {
             if (!autoSlot) {
                 mk("weavero-menu-session-rename", (p: any) => p._wvTabSessionPromptRename(win, id));
             }
+            // Bookmark Session / Remove Session Bookmark (session-bookmarks.ts; MJT Q2,
+            // 2026-12-06). The auto slot too: bookmarking it gives it an id of its own.
+            this._wvSessBmMenuEntry(doc, pop, id, () => { try { panel.hidePopup(); } catch (er) {} });
             pop.appendChild(doc.createXULElement("menuseparator"));
             mk("weavero-menu-session-delete", (p: any) => p._wvTabSessionConfirmDelete(win, id));
             (doc.querySelector("popupset") || doc.documentElement).appendChild(pop);
@@ -1926,6 +2361,9 @@ class _TabSessionsMixin {
             if (activeId) {
                 mk("weavero-menu-session-rename-current", (p: any) => p._wvTabSessionPromptRename(win, activeId));
             }
+            // Bookmark Session: with no active session, the tabs are saved as a new
+            // session first, nothing closes (MJT Q3, 2026-12-06).
+            this._wvSessBmMenuEntry(doc, pop, activeId || null, () => { try { panel.hidePopup(); } catch (er) {} });
             if (!pop.childElementCount) return;   // nothing to offer: no empty menu
             (doc.querySelector("popupset") || doc.documentElement).appendChild(pop);
             pop.openPopupAtScreen(e.screenX, e.screenY, true);

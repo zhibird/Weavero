@@ -199,7 +199,7 @@ describe("Weavero — note outline", function () {
         press("End");
         expect(active()).to.equal("Discussion");
         press("Enter");
-        const caretIn = Components.utils.waiveXrays(tab.f.contentWindow).eval(
+        const caretIn = wvT.pageEval(tab.f.contentWindow,
             "window._currentEditorInstance._editorCore.view.state.selection.$head.parent.textContent");
         expect(caretIn, "the caret sits in that heading").to.equal("Discussion");
         press("Escape");   // back to the note: must not throw
@@ -243,9 +243,8 @@ describe("Weavero — note outline", function () {
         expect(rows(tab.ne).length, "Delete removes nothing").to.equal(5);
         expect(/** @type {any} */ (Zotero.Items.get(note.id)).getNote()).to.include("<h3>Detail</h3>");
         // Ctrl+Z / Ctrl+Y from the outline leave the note alone.
-        const pw = Components.utils.waiveXrays(tab.f.contentWindow);
-        const text = () => String(pw.eval("window._currentEditorInstance._editorCore.view.state.doc.textContent"));
-        pw.eval("(function () { const v = window._currentEditorInstance._editorCore.view;"
+        const text = () => String(wvT.pageEval(tab.f.contentWindow, "window._currentEditorInstance._editorCore.view.state.doc.textContent"));
+        wvT.pageEval(tab.f.contentWindow, "(function () { const v = window._currentEditorInstance._editorCore.view;"
             + " v.dispatch(v.state.tr.insertText(' WVKEEP', v.state.doc.content.size - 1)); })()");
         list.focus();
         press("z", ctrl);
@@ -380,7 +379,25 @@ describe("Weavero — note outline", function () {
             const e = editorFor(bare, (ne) => !ne.classList.contains("note-tab"));
             return e && e.d.querySelector(".wv-note-linkified") ? e : null;
         }, 30000, 400);
-        expect(b, "item-pane editor on the bare note").to.be.ok;
+        // What the window holds when the wait fails (GitHub's macOS shard with Zotero 11 failed
+        // here in both attempts, 1.3.0-beta.1 CI, 2026-11-28, and passes everywhere else): the
+        // selected tab and items, the item pane, and each note editor -- its item, a note tab's
+        // or not, its ProseMirror, its linkified marks.
+        const info = () => {
+            try {
+                return JSON.stringify({
+                    sel: win.Zotero_Tabs.selectedID, mainWins: Zotero.getMainWindows().length, isMain: Zotero.getMainWindow() === win,
+                    picked: ZP.getSelectedItems().map((i) => i.id), bare: bare.id,
+                    itemPane: (doc.getElementById("zotero-item-pane") || {}).collapsed,
+                    editors: [...doc.querySelectorAll("note-editor")].map((ne) => {
+                        const d = ne.querySelector("iframe") && ne.querySelector("iframe").contentDocument;
+                        return [ne.item && ne.item.id, ne.classList.contains("note-tab"), !!(d && d.querySelector(".ProseMirror")), d ? d.querySelectorAll(".wv-note-linkified").length : -1];
+                    }),
+                });
+            }
+            catch (e) { return "(no diagnostic: " + e + ")"; }
+        };
+        expect(b, "item-pane editor on the bare note" + (b ? "" : ": " + info())).to.be.ok;
         // The sweep re-renders a note loaded into the same iframe.
         const empty = await wvT.waitFor(() => {
             try { wv._processNoteEditors(); } catch (e) {}

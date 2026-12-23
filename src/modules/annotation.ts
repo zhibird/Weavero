@@ -1,4 +1,5 @@
-import { MD_REGEX } from "../lib/links";
+import { MD_REGEX, wvIsWebURL } from "../lib/links";
+import { wvOpenedInstance } from "../lib/compat";
 import { wvListen } from "../lib/listen";
 import { wvSelectLibraryTab } from "../lib/windows";
 import { normalize as wvNormalize } from "../lib/text";
@@ -7,6 +8,7 @@ import { wvSvgEl } from "../lib/svg";
 import { wvCloneFor } from "../lib/xray";
 import { wvLinkGlyphEl, WV_LINK_MENU_ICON } from "../lib/link-glyph";
 import { wvL10n, wvStr, wvAttr, wvDataLabel, wvZoteroLabel, wvZoteroText } from "../lib/l10n";
+import { wvMenuImage } from "../lib/menu";
 
 // Module: annotation comment text + URL detection + icon
 // rendering + annotation model access + related-item nav
@@ -23,6 +25,17 @@ import { wvL10n, wvStr, wvAttr, wvDataLabel, wvZoteroLabel, wvZoteroText } from 
 // Canonical definition: src/lib/links.ts (pure, Node-testable).
 const _MD_REGEX_DATA = MD_REGEX;
 
+/** The comment icon's tooltip, formatted once: _applyIconState runs for
+ *  every annotation row the items list paints. Not kept while the message
+ *  is missing (wvStr answers the id). */
+let _commentPopupTip = "";
+function commentPopupTip(): string {
+    if (_commentPopupTip) return _commentPopupTip;
+    const s = wvStr("weavero-ann-comment-popup");
+    if (s !== "weavero-ann-comment-popup") _commentPopupTip = s;
+    return s;
+}
+
 // Methods reach across mixin boundaries via `this.foo()` (e.g.
 // annotation methods call `this._getInlineLinks()` from prefs
 // getters on core, `this.URL_REGEX` from url.ts). The type of
@@ -35,6 +48,16 @@ class _AnnotationMixin {
     // Thin adapter over src/lib/text.ts normalize() (pure, Node-testable).
     normalize(t) { return wvNormalize(t); }
     hasURI(t)    { return !!t && this.URL_REGEX.test(this.normalize(t)); }
+
+    /** Whether `t` IS a link Weavero draws: a scheme the user has on at its
+     *  very start (the rule of plugin-api.ts openLink). A markdown link's
+     *  address is checked with this, never with `hasURI`: an enabled scheme
+     *  further in (`other:…&x=https://…`) does not make the address one. */
+    isLinkURL(t) {
+        if (!t) return false;
+        const m = this.URL_REGEX.exec(this.normalize(t));
+        return !!m && m.index === 0;
+    }
 
     /** A URL that leaves Zotero -- any but zotero:// -- in `t`: what the
      *  filters' Has External Link looks for (MJT 2026-10-30, "Make the Has
@@ -312,7 +335,7 @@ class _AnnotationMixin {
         if (hasUrl) el.classList.add("wv-has-url");
         else el.classList.remove("wv-has-url");
 
-        const tooltip = "Comment popup";
+        const tooltip = commentPopupTip();
         if (el.title !== tooltip) el.title = tooltip;
 
         const existingSvg = el.querySelector(".wv-link-svg");
@@ -377,7 +400,7 @@ class _AnnotationMixin {
             if (item && item.isAnnotation && item.isAnnotation())
                 return item.annotationComment || "";
         } catch (e) {
-            Zotero.debug("[Weavero] getModelComment error: " + e.message);
+            Zotero.debug("[Weavero] getModelComment error: " + (e as Error).message);
         }
         return null;
     }
@@ -397,7 +420,7 @@ class _AnnotationMixin {
             const item = Zotero.Items.getByLibraryAndKey(libraryID, annotationKey);
             if (item && item.isAnnotation && item.isAnnotation()) return item;
         } catch (e) {
-            Zotero.debug("[Weavero] _getAnnotationItem error: " + e.message);
+            Zotero.debug("[Weavero] _getAnnotationItem error: " + (e as Error).message);
         }
         return null;
     }
@@ -425,7 +448,7 @@ class _AnnotationMixin {
             }
             return out;
         } catch (e) {
-            Zotero.debug("[Weavero] _getAnnotationRelatedItems error: " + e.message);
+            Zotero.debug("[Weavero] _getAnnotationRelatedItems error: " + (e as Error).message);
             return [];
         }
     }
@@ -447,7 +470,7 @@ class _AnnotationMixin {
             wvSelectLibraryTab(win);
             win.focus();
         } catch (e) {
-            Zotero.debug("[Weavero] _navigateToItem error: " + e.message);
+            Zotero.debug("[Weavero] _navigateToItem error: " + (e as Error).message);
         }
     }
 
@@ -509,7 +532,8 @@ class _AnnotationMixin {
      *    Note              Open Note in New Tab / New Window
      *    Regular Item      Open <best attachment type> in New Tab / New Window / View Online
      *    All               Show in Library (unless opts.skipShowInLibrary),
-     *                       Copy Select Link, Copy Open Link (when one
+     *                       Copy zotero://select Link, Copy zotero://open Link
+     *                       (zotero://note for a note; when one
      *                       applies for this item type), Add Related…
      *
      *  `opts.skipShowInLibrary`: omit the "Show in Library" entry —
@@ -542,7 +566,7 @@ class _AnnotationMixin {
             else wvL10n(mi, w.id, w.args);
             if (opts.iconURL) {
                 mi.classList.add("menuitem-iconic");
-                mi.setAttribute("image", opts.iconURL);
+                wvMenuImage(mi, opts.iconURL);
             }
             wvSetBoolAttr(mi, "disabled", !!opts.disabled);
             mi.addEventListener("command", () => {
@@ -798,11 +822,13 @@ class _AnnotationMixin {
                         }
                     });
             }
-            // View Online — only when the item has a URL field.
-            // Mirrors Zotero's `ViewOptions.online` check.
+            // View Online — only when the item's URL field is a web page
+            // (an http(s) address; a file or an application link is not
+            // opened from here). Mirrors Zotero's `ViewOptions.online` check.
             let onlineUrl = "";
             try {
-                onlineUrl = (item.getField && item.getField("url")) || "";
+                const u = String((item.getField && item.getField("url")) || "").trim();
+                if (wvIsWebURL(u)) onlineUrl = u;
             } catch (e) {}
             if (onlineUrl) {
                 append("weavero-menu-tab-view-online", () => {
@@ -828,7 +854,7 @@ class _AnnotationMixin {
         // ---- Copy links + Add Related (one group, separator above) ---------
         // The links glyph marks the copy-link entries ("copy a zotero://
         // URI for this item"); Zotero's two-link chain below means "related
-        // items". "Copy Open Link" is only added when an
+        // items". "Copy zotero://open Link" is only added when an
         // open link applies (this item is a file attachment, has a best
         // attachment, or — for an annotation — its parent attachment is
         // openable).
@@ -836,7 +862,7 @@ class _AnnotationMixin {
             () => this._copyItemLinks([item], "select"),
             { iconURL: WV_LINK_MENU_ICON });
         if (this._buildOpenLink(item)) {
-            append({ id: "weavero-menu-related-copy-open-link", args: { external: this._isExternalOpenTarget(item) ? "yes" : "no" } },
+            append({ id: "weavero-menu-related-copy-open-link", args: { target: this._wvOpenLinkTarget([item]) } },
                 () => this._copyItemLinks([item], "open"),
                 { iconURL: WV_LINK_MENU_ICON });
         }
@@ -906,10 +932,15 @@ class _AnnotationMixin {
         }
     }
 
-    /** Open `item` in a NEW window, Zotero's own Shift rule (zoteroPane.js
-     *  viewItems): a note in a note window, an annotation in a reader window
-     *  at itself, a file attachment in a reader window, a regular item as its
-     *  best attachment. False when nothing opens in a window (a regular item
+    /** Open `item` in a window of its own, Zotero's own Shift rule
+     *  (zoteroPane.js viewItems): a note in a note window, an annotation in a
+     *  reader window at itself, a file attachment in a reader window, a
+     *  regular item as its best attachment. That is Zotero 9/10; on Zotero 11
+     *  the same calls open a main window holding only that reader or note tab
+     *  -- or, when the item is already open in a tab of any window, select and
+     *  focus that tab instead (xpcom/reader.js open, xpcom/data/notes.js open:
+     *  "A tab for the item in any window stands in for a window of its own").
+     *  False when nothing opens in a window (a regular item
      *  without a readable file): the caller falls back to its plain action.
      *  MJT 2026-10-26, Backlinks rows and the count popups: Shift+click or a
      *  middle click. */
@@ -924,7 +955,7 @@ class _AnnotationMixin {
             }
             if (item.isAnnotation && item.isAnnotation()) {
                 if (!item.parentItemID) return false;
-                const reader = await Zotero.Reader.open(item.parentItemID, { annotationID: item.key } as any, { openInWindow: true } as any);
+                const reader = wvOpenedInstance(await Zotero.Reader.open(item.parentItemID, { annotationID: item.key } as any, { openInWindow: true } as any));
                 await this._wvReaderSelectOnly(reader || this._wvReaderWindowFor(item.parentItemID), item.key);
                 return true;
             }

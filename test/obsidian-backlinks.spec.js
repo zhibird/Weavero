@@ -2,7 +2,12 @@
 
 describe("Weavero — Obsidian backlinks", function () {
     this.timeout(30000);
-    const MENU = "一键复制Zotero link";
+    const zh = /^zh/i.test(Services.locale.appLocaleAsBCP47);
+    const MENU = zh ? "一键复制Zotero link" : "Copy Zotero link for Obsidian";
+    const OPEN = zh ? "跳转到obsidian" : "Open in Obsidian";
+    const page = n => zh ? "第 " + n + " 页" : "Page " + n;
+    const pin = zh ? "定位点" : "Position";
+    const inkLabel = zh ? "笔迹注释" : "Ink annotation";
     const OBSIDIAN = "obsidian://open?vault=Research%20Notes&file=Paper%20notes";
     let wv, paper, pdf, note, ink, doc, fakeReader, base;
 
@@ -69,7 +74,7 @@ describe("Weavero — Obsidian backlinks", function () {
             const position = wv._wvDecodeSelectionPos(new URL(link).searchParams.get("wvpos"));
             assert.equal(position.kind, "pin");
             assert.deepEqual(position.position.rects, [[45, 70, 45, 70]]);
-            assert.equal(wv._wvObsidianBacklinkDefaultTitle(link), "定位点 45, 70 · 第 1 页 · Longitudinal imaging");
+            assert.equal(wv._wvObsidianBacklinkDefaultTitle(link), pin + " 45, 70 · " + page(1) + " · Longitudinal imaging");
         } finally { wv._wvClickPointToPdf = original; }
     });
 
@@ -84,7 +89,7 @@ describe("Weavero — Obsidian backlinks", function () {
         assert.equal(position.kind, "text");
         assert.equal(position.text, reader._wvLastSelection.text);
         assert.deepEqual(position.position.rects, reader._wvLastSelection.position.rects);
-        assert.equal(wv._wvObsidianBacklinkDefaultTitle(link), "A selected paragraph · 第 1 页 · Longitudinal imaging");
+        assert.equal(wv._wvObsidianBacklinkDefaultTitle(link), "A selected paragraph · " + page(1) + " · Longitudinal imaging");
     });
 
     it("keeps the sticky note and ink annotation keys in their selection order", () => {
@@ -109,9 +114,9 @@ describe("Weavero — Obsidian backlinks", function () {
             wv._wvCopyObsidianBacklinks([noteLink, inkLink, base + "?page=2"]);
             await wvT.waitFor(() => copies.length === 1);
             assert.equal(copies[0], [
-                "[导读 · 第 1 页 · Longitudinal imaging](" + noteLink + ")",
-                "[Ink annotation " + ink.key.slice(-4) + " · 第 1 页 · Longitudinal imaging](" + inkLink + ")",
-                "[第 2 页 · Longitudinal imaging](" + base + "?page=2)",
+                "[导读 · " + page(1) + " · Longitudinal imaging](" + noteLink + ")",
+                "[" + inkLabel + " " + ink.key.slice(-4) + " · " + page(1) + " · Longitudinal imaging](" + inkLink + ")",
+                "[" + page(2) + " · Longitudinal imaging](" + base + "?page=2)",
             ].join("\n"));
             assert.deepEqual(prompts, [null], "a batch uses one prompt and separate defaults");
 
@@ -124,7 +129,7 @@ describe("Weavero — Obsidian backlinks", function () {
             answer = null;
             wv._wvCopyObsidianBacklinks([base + "?page=1"]);
             await wvT.waitFor(() => prompts.length === 3);
-            assert.equal(prompts[2], "第 1 页 · Longitudinal imaging");
+            assert.equal(prompts[2], page(1) + " · Longitudinal imaging");
             assert.lengthOf(copies, 2);
         } finally {
             wv._wvPromptObsidianBacklinkTitle = prompt;
@@ -142,7 +147,7 @@ describe("Weavero — Obsidian backlinks", function () {
                 }));
                 const links = box.querySelectorAll(".wv-url-span.wv-link-app");
                 assert.lengthOf(links, 2);
-                assert.equal(links[0].textContent, "跳转到obsidian");
+                assert.equal(links[0].textContent, OPEN);
                 assert.equal(links[0].getAttribute("data-href"), OBSIDIAN);
                 assert.equal(links[1].textContent, "自定义标题");
                 assert.equal(wv._reconstructSourceFromSpans(box), text);
@@ -179,7 +184,7 @@ describe("Weavero — Obsidian backlinks", function () {
                     const card = () => readerDoc.querySelector('[data-sidebar-annotation-id="' + note.key + '"]');
                     const preview = await wvT.waitFor(() => card()?.querySelector(".wv-url-span.wv-link-app"), 12000);
                     assert.isOk(preview, "the comment preview rendered");
-                    assert.equal(preview.textContent, "跳转到obsidian");
+                    assert.equal(preview.textContent, OPEN);
                     assert.equal(preview.getAttribute("data-href"), OBSIDIAN);
                     assert.equal(note.annotationComment, OBSIDIAN);
 

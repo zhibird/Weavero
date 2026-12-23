@@ -29,17 +29,29 @@
 // (2026-10-09, see `_wvWhenPaneViewsReady`); they run in place when the views
 // exist, else in order once they do.
 //
-// Teardown is NOT in the table: a closed window's wiring dies with it (the
-// characterization finds no plugin reference to a closed window), and
-// destroy()'s per-window teardowns are guarded by test/disable/leftovers.js.
+// UNDO moves into the table, one entry at a time (ADR-0001, docs/adr/; GLOSSARY.md
+// "unwire"): an entry declares `unwire` ("auto", or a function for what the
+// automatic undo cannot see) or `diesWithWindow` (nothing to undo, and why), and
+// `_wvUnwireMainWindow` runs the declared undos in REVERSE table order, at the
+// window's close (_wvMainWindowTeardown) and at a disable / reload (destroy()).
+// Every wire() runs with its entry as the OWNER of the listeners and wrap layers it
+// installs (lib/wire-owner.ts): "auto" removes exactly those. Until the last entry
+// moves, the others keep their hand-written undo in destroy(), _wvMainWindowTeardown
+// or a plugin-wide teardown, allow-listed in test/window-wiring-table.spec.js.
 //
 // Guard: test/window-wiring.spec.js (parity of a second window with the
-// first, plus the full recording) and test/window-wiring-table.spec.js
-// (shape, order constraint, onMainWindowLoad = the table, idempotent init).
+// first, plus the full recording), test/window-wiring-table.spec.js
+// (shape, order constraints, onMainWindowLoad = the table, idempotent init,
+// every entry's undo declared) and test/window-unwire.spec.js (each migrated
+// entry unwired and wired again on a live window).
 
 import { PANEL_ID } from "./constants";
-import { wvUnlisten } from "../lib/listen";
-import { wvItemsTreeEls, wvNativeWindows, wvWinType } from "../lib/windows";
+import { wvUnlisten, wvListenKeys } from "../lib/listen";
+import { wvUnwrap, wvWrapLayers } from "../lib/wrap";
+import { wvWireOwnerRun, wvWireOwned, wvWireOwnedTake, wvWireOwnedForget } from "../lib/wire-owner";
+import { wvItemsTreeEls, wvLibraryViewHooks, wvNativeWindows, wvWinType } from "../lib/windows";
+import { wvMenuIconsWire } from "../lib/menu";
+import { wvTabSessionHooksOn, wvTabSessionHooksOff, wvTabSessionErrText } from "../lib/tab-session";
 
 declare const Zotero: any;
 
@@ -52,19 +64,96 @@ export interface WvMainWire {
     /** Needs both pane views (itemsView, collectionsView). */
     views?: boolean;
     /** Acts on a library view without needing it at wiring time: run again, with
-     *  the `views` entries, for each further library tab (_wvLibraryViewActivated). */
+     *  the `views` entries, as each library view loads (_wvLibraryViewActivated). On
+     *  11.0-beta.7+ that is the only time such an entry meets a new window's FIRST view
+     *  too: onMainWindowLoad comes before any view (zotero#6101), so an entry that reads
+     *  the view's elements or trees and returns without them needs this or `views`. */
     perView?: boolean;
     /** Skipped on a Zotero with its own windows (wvNativeWindows): Zotero does
      *  this itself. Only with a twin read in zotero#6035; guard
      *  test/native-windows.spec.js lists them. */
     nativeOff?: boolean;
     wire(p: any, win: any): void;
+    /** Its undo on one window (ADR-0001). "auto": the listeners (wvListen) and wrap
+     *  layers (wvWrap) its wire() installed on that window come off, as recorded
+     *  while it ran (lib/wire-owner.ts). A function: its own undo, for what that
+     *  record cannot see (state of its own, plain listeners, hand-made wraps); the
+     *  recorded listeners and layers still come off after it. Run at the window's
+     *  close and at a disable or reload, whatever `on`, `views` and `nativeOff` say:
+     *  an undo takes off only what is there. */
+    unwire?: "auto" | ((p: any, win: any) => void);
+    /** Nothing to unwire, and why (GLOSSARY.md "dies with its window"). */
+    diesWithWindow?: string;
+    /** The unwire is skipped while Zotero quits (`Services.startup.shuttingDown`):
+     *  an undo that only a disable needs, and that would hold up the session save. */
+    skipOnShutdown?: boolean;
+    /** The unwire is skipped at the WINDOW's close (it still runs at a disable or
+     *  reload), and why: something Zotero's own close reads after it has told
+     *  plugins (the window dies with the wrap anyway). */
+    keepAtClose?: string;
+}
+
+/** A library view as the per-view hooks read it (elements/libraryView.js). */
+interface WvLibView {
+    loaded?: boolean;
+    _destroyed?: boolean;
+    itemsView?: { id?: string } | null;
+    collectionsView?: unknown;
+    _wvViewWireTag?: string;
+}
+
+/** A main window as the per-view hooks read it. */
+interface WvViewWin {
+    closed?: boolean;
+    document: Document;
+    ZoteroPane?: { libraryView?: WvLibView | null } | null;
+    setTimeout(fn: () => void, ms: number): number;
 }
 
 const live = (): any => {
     const p: any = (Zotero as any).Weavero && (Zotero as any).Weavero.plugin;
     return p && !p._wvDestroyed ? p : null;
 };
+
+/** Entry `e`'s wire() on `win`, as the owner of what it installs (lib/wire-owner.ts).
+ *  Every path that wires a main-window entry comes through here. */
+function wireEntry(p: any, win: any, e: WvMainWire): void {
+    const s = Date.now();
+    try { wvWireOwnerRun(win, e.id, () => e.wire(p, win)); }
+    finally {
+        // The init timing log (index.ts init): entries of 1 ms or more, capped.
+        const ms = Date.now() - s;
+        const t = p && p._wvInitTimes;
+        if (ms >= 1 && Array.isArray(t) && t.length < 2000) t.push(["wire " + e.id, ms]);
+    }
+}
+
+/** Entry `e`'s undo on `win` (ADR-0001): its own unwire if it has one, then the
+ *  listeners and layers recorded as its own on that window, newest first -- each
+ *  only while it still carries the tag it went on under (another instance's is
+ *  never touched). Throws what the entry's own unwire threw, after the rest. */
+function unwireEntry(p: any, win: any, e: WvMainWire): void {
+    let failed: any = null;
+    if (typeof e.unwire === "function") {
+        try { e.unwire(p, win); } catch (err) { failed = err; }
+    }
+    const recs = wvWireOwnedTake(win, e.id);
+    for (let i = recs.length - 1; i >= 0; i--) {
+        const r = recs[i];
+        if (!r.target) continue;   // not this window's (a label only)
+        try {
+            if (r.kind === "listen") {
+                const cur = wvListenKeys(r.target).find((k) => k.key === r.key);
+                if (cur && cur.tag === r.tag) wvUnlisten(r.target, r.key);
+            }
+            else if (r.layer && wvWrapLayers(r.target, r.key).some((l) => l.layer === r.layer && l.tag === r.tag)) {
+                wvUnwrap(r.target, r.key, r.layer);
+            }
+        }
+        catch (err) { if (!failed) failed = err; }
+    }
+    if (failed) throw failed;
+}
 
 export const WV_MAIN_WIRES: WvMainWire[] = [
     // Issue #35 (macOS Dock reopen): a main window created MID-SESSION
@@ -85,19 +174,36 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     } },
     // Ctrl+Shift+T -> reopen last closed reader window / group (falls through
     // to Zotero's native tab-undo when Weavero's stack is empty).
-    { id: "reopen-closed-shortcut", on: "both", wire: (p, win) => p._wvWireReopenClosedShortcut(win) },
+    { id: "reopen-closed-shortcut", on: "both", unwire: "auto", wire: (p, win) => p._wvWireReopenClosedShortcut(win) },
     // Catch `zotero://open...&wvpos=...` arriving from OUTSIDE Zotero:
     // commandLineHandler routes those to ZoteroPane.loadURI, which Weavero's
     // own link surfaces bypass entirely.
-    { id: "loaduri-hook", on: "both", wire: (p, win) => p._wvWireLoadURIHook(win) },
+    // A hand-made wrap of ZoteroPane.loadURI (url.ts): its own undo puts the native back.
+    { id: "loaduri-hook", on: "both", unwire: (p, win) => p._wvUnwireLoadURIHook(win), wire: (p, win) => p._wvWireLoadURIHook(win) },
     // Auto-default marker: the ItemTree class is per-window, so a NEW
     // window's renderer needs its own patch.
     { id: "defatt-marker", on: "both", views: true, wire: (p) => p._wvWireDefattMarker() },
     // Session-save hardening: base types for -loading tabs.
-    { id: "tabs-getstate", on: "both", wire: (p, win) => p._wvPatchTabsGetState(win) },
+    // Kept through the window's close: Zotero 11.0-beta.7 (zotero#6101) calls
+    // onMainWindowUnload INSIDE ZoteroPane.destroy(), BEFORE destroy() reads the
+    // window's state for the session (zoteroPane.js destroy: the hook, then
+    // `this.getState()`). Unwired there, the People tab went into Zotero's session
+    // and the next start lost every tab after it (MJT, 2026-12-03, 29 tabs).
+    { id: "tabs-getstate", on: "both", unwire: "auto", wire: (p, win) => p._wvPatchTabsGetState(win),
+        keepAtClose: "ZoteroPane.destroy() saves the window's tabs after the unload hook (zotero#6101)" },
+    // Zotero's restoreState hook for Weavero's tab types (lib/tab-session.ts): a session
+    // file that already holds a People tab restores every other tab (Zotero's loop ended
+    // at it, MJT 2026-12-03). Also put on as the window's DOM exists
+    // (tabs.ts _wvWireEarlyRestoreTracing), before Zotero restores the window's tabs.
+    { id: "tab-session-hooks", on: "both", unwire: (_p, win) => wvTabSessionHooksOff(win), wire: (p, win) => { wvTabSessionHooksOn(win, p._wvWireTag()); } },
     // Multi-main-window fix: ignore other windows' tab-select notifier events
     // in this window's <item-details> (they froze the pane).
     { id: "itemdetails-tabselect", on: "both", nativeOff: true, wire: (p, win) => p._wvPatchItemDetailsTabSelect(win) },
+    // Weavero's sections whose redraw Zotero put aside while their tab was hidden, drawn
+    // when it is selected again. After the entry above: its patch is under this layer.
+    // Per view too: Zotero defines <item-details> when the first one is made, on
+    // 11.0-beta.7 after onMainWindowLoad.
+    { id: "owed-sections", on: "both", perView: true, unwire: "auto", wire: (p, win) => p._wvWireOwedSections(win) },
     // Window-type glyph in the OS title (opt-in) + per-window taskbar icon
     // (Windows; Chrome-profile-style badge). Init: _wvRefreshTitleGlyphs /
     // _wvRefreshWindowIcons over every window.
@@ -105,14 +211,28 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     { id: "window-icon", on: "load", wire: (p, win) => p._wvApplyWindowIcon(win) },
     // Ctrl+T -> "open a library item" picker (reader windows wire theirs at
     // strip build).
-    { id: "new-tab-shortcut", on: "both", nativeOff: true, wire: (p, win) => p._wvWireMainNewTabShortcut(win) },
-    { id: "new-window-shortcut", on: "both", nativeOff: true, wire: (p, win) => p._wvWireNewWindowShortcut(win) },
+    // A plain keydown listener kept on the window (pane.ts `_wvMainNewTabKeyH`): its own undo.
+    { id: "new-tab-shortcut", on: "both", nativeOff: true, unwire: (p, win) => p._wvUnwireMainNewTabShortcut(win), wire: (p, win) => p._wvWireMainNewTabShortcut(win) },
+    { id: "new-window-shortcut", on: "both", nativeOff: true, unwire: "auto", wire: (p, win) => p._wvWireNewWindowShortcut(win) },
+    // Ctrl/Cmd+Enter in the items list: the selected item beside (open-where.ts).
+    { id: "open-beside-key", on: "both", unwire: "auto", wire: (p, win) => p._wvWireOpenBesideKey(win) },
     // On a Zotero with its own windows too (the port, MJT 2026-11-07): there
     // Shift+click is Zotero's, the rest of the routes Weavero's.
     { id: "advsearch-new-window", on: "both", wire: (p, win) => p._wvWireAdvSearchNewWindow(win) },
     { id: "collections-pane-toggle", on: "both", perView: true, wire: (p, win) => p._wvApplyCollectionsPaneToggle(win) },
+    // Feeds (feeds.ts): the items view's sort answers in a feed view -- the
+    // Relevance column first, a clicked column kept -- hence `views`; each
+    // further library tab has its own view.
+    { id: "feeds-sort", on: "both", views: true, perView: true, wire: (p, win) => p._wvFdWireView(win) },
+    // Feeds (feeds-graphical.ts): the window's Abstract section draws a feed
+    // abstract without the pictures the Graphical Abstract section shows (its
+    // abstract-box class, one per window).
+    { id: "feeds-graphical", on: "both", wire: (p, win) => p._wvGaWire(win) },
     // Multi-line titles: each window's items tree, hence `views`.
     { id: "title-lines", on: "both", views: true, wire: (p, win) => p._wvApplyTitleLines(win) },
+    // Expanding a row at the bottom shows its children (expand-scroll.ts): each
+    // window's items trees, hence `views`.
+    { id: "expand-scroll", on: "both", views: true, wire: (p, win) => p._wvApplyExpandScroll(win) },
     // The Tag Selector's handle (issue #58): its filter mark follows the
     // items view's refresh signal, hence `views`.
     { id: "tag-selector-handle", on: "both", views: true, wire: (p, win) => p._wvApplyTagSelectorHandle(win) },
@@ -122,14 +242,76 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     { id: "tag-selector-class", on: "both", nativeOff: true, wire: (p, win) => p._wvTagSelectorClassKeep(win) },
     // WV-TEMP-134330: the Tag Selector scoped to the rows the items view
     // shows, until Zotero's setTagScope does it itself (then it installs nothing).
-    { id: "tag-scope-rows", on: "both", wire: (p, win) => p._wvWireTagScopeRowsFix(win) },
-    // WV-TEMP-134357: Zotero 11's "New Item Note" greyed by a stringified boolean
-    // `disabled` (upstream register #34; installs nothing once fixed there).
-    { id: "new-note-menu", on: "both", wire: (p, win) => p._wvWireNewNoteMenuFix(win) },
+    { id: "tag-scope-rows", on: "both", perView: true, wire: (p, win) => p._wvWireTagScopeRowsFix(win) },
+    // WV-TEMP-134317: View > Layout shows the Tag Selector again with the tags the list
+    // is still filtered by selected (upstream register #30; upstream-fixes.ts; installs
+    // nothing once toggleTagSelector clears or keeps them). `views`: on a Zotero with
+    // library views its gate reads the view's own toggleTagSelector.
+    { id: "tag-reshow", on: "both", views: true, wire: (p, win) => p._wvWireTagReshowFix(win) },
     // WV-TEMP-134361: the collection whose id equals its library's id may be
     // dropped on the library row (upstream register #35; installs nothing once
     // Zotero compares the dragged id against collection rows only).
-    { id: "collection-drop-lib", on: "both", wire: (p, win) => p._wvWireCollectionDropFix(win) },
+    { id: "collection-drop-lib", on: "both", perView: true, wire: (p, win) => p._wvWireCollectionDropFix(win) },
+    // WV-TEMP-133075: the item pane jumps after an Info edit when the focus moves to a
+    // field near its bottom edge (upstream-fixes.ts; installs nothing once the Info
+    // box's render no longer restores the focus inside its block layout).
+    { id: "pane-jump", on: "both", wire: (p, win) => p._wvWirePaneJumpFix(win) },
+    // WV-TEMP-INFOROWS (#92): plugins' Info rows lost when the Info section moves
+    // (upstream-fixes.ts; installs nothing once Zotero's Info box resets its mark).
+    { id: "info-rows", on: "both", unwire: "auto", wire: (p, win) => p._wvWireInfoRowsFix(win) },
+    // Researchers' authors marked in the Info section (people-cmark.ts).
+    { id: "people-cmark", on: "both", wire: (p, win) => p._wvPpCmarkWire(win) },
+    // WV-TEMP-134893 (upstream-fixes.ts): a feed abstract blank after the item
+    // pane's sections moved; the window's abstract-box prototype.
+    { id: "feed-abstract", on: "both", wire: (p, win) => p._wvWireFeedAbstractFix(win) },
+    // WV-TEMP-134893b (upstream-fixes.ts): a feed abstract blank for good after the
+    // sections moved while its browser loaded; each Abstract section takes Weavero's copy
+    // of its wait (installs nothing once Zotero's own wait ends on a removed browser).
+    { id: "feed-abstract-load", on: "both", wire: (p, win) => p._wvWireFeedLoadFix(win) },
+    // WV-TEMP-134893c (upstream-fixes.ts): a feed abstract blank when its item is shown
+    // again after a regular item discarded its browser out of view.
+    { id: "feed-abstract-discard", on: "both", unwire: (p, win) => p._wvUnwireFeedDiscardFix(win), wire: (p, win) => p._wvWireFeedDiscardFix(win) },
+    // WV-TEMP-FEEDHEAD (upstream-fixes.ts): no Zotero crash when the item pane renders a
+    // feed item under a non-feed row (a refresh landing across a collection switch); the
+    // window's item-pane prototype.
+    { id: "feed-head", on: "both", wire: (p, win) => p._wvWireFeedHeadFix(win) },
+    // WV-TEMP-MENUSQ (upstream-fixes.ts): Zotero's collection menu draws empty squares
+    // for Open in New Tab / New Window and Mark Feed as Read; one sheet per window.
+    { id: "menu-squares", on: "both", unwire: (p, win) => p._wvUnwireMenuSquaresFix(win), wire: (p, win) => p._wvWireMenuSquaresFix(win) },
+    // WV-TEMP-INTROCRASH (upstream-fixes.ts): Zotero 10 crashes when a main window closes
+    // while its items list loads over an empty library -- the intro text written into the
+    // closed window. Each window's own items-list class (one loader per window); Zotero 10
+    // and older only.
+    { id: "intro-crash", on: "both", wire: (p, win) => p._wvWireIntroCrashFix(win) },
+    // WV-TEMP-advsrchcollapse (upstream-fixes.ts): on the Feeds row, the Advanced Search
+    // opened from a quick search keeps its Collapse and Close buttons; the window's
+    // advanced-search-pane class. Zotero 10 before 10.0.10 only: 10.0.10 and 11.0-beta.6
+    // fixed it (its gate installs nothing once the setter takes a search with no library).
+    { id: "adv-search-seed", on: "both", wire: (p, win) => p._wvWireAdvSearchSeedFix(win) },
+    // In a feed view, the Advanced Search's field menus offer only the conditions a feed
+    // item can match (advsearch-feed.ts, MJT 2026-11-22); the window's zoterosearchcondition
+    // class (one per window; every library tab's rows). perView: a class that came late
+    // is found as a view loads.
+    { id: "adv-search-feed", on: "both", perView: true, wire: (p, win) => p._wvAdvFeedWire(win) },
+    // WV-TEMP-114534 (upstream-fixes.ts): with no item selected in a feed or the Feeds
+    // row, the side navigation lists only a feed item's sections; the window's
+    // item-pane-sidenav and item-pane classes (one per window, every library tab's pane).
+    // Before "item-count-breakdown" or after it alike: that one wraps the pane's
+    // setItemPaneMessage, this one its renderMessage.
+    { id: "sidenav-feed", on: "both", wire: (p, win) => p._wvWireSidenavFeedFix(win) },
+    // WV-TEMP-124063: an annotation the reader shows read-only (stored in the PDF, or
+    // of an attachment the user may not edit) cannot be deleted from the items list
+    // (upstream-fixes.ts; installs nothing once canDeleteSelectedItems checks it).
+    { id: "ext-ann-delete", on: "both", wire: (p, win) => p._wvWireExtAnnDeleteFix(win) },
+    // WV-TEMP-99239: after Delete Page in the reader, the PDF is indexed again, so its
+    // page count and searchable words match the file (upstream-fixes.ts; a wrap of the
+    // Zotero.PDFWorker singleton -- idempotent per instance, so any window wires it --
+    // installs nothing once deletePages updates the full-text record itself).
+    { id: "page-count", on: "both", wire: (p) => p._wvWirePageCountFix() },
+    // Weavero's item-pane sections right after Zotero's own, before other plugins',
+    // when the window's saved section order does not hold them yet (backlinks.ts
+    // _wvSidenavPlaceOurs; MJT 2026-11-19). The user's own order wins after that.
+    { id: "sidenav-place", on: "both", wire: (p, win) => p._wvSidenavPlaceSoon(win) },
     // Weavero's Fluent file into the window (the Backlinks section's header
     // and sidenav are l10n ids; issue #60). `refresh`: replace a link an older
     // build left behind (a stale link blanks the window's strings).
@@ -165,6 +347,10 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     { id: "pin-anchor", on: "both", perView: true, wire: (p, win) => p._wvWirePinAnchorFix(win) },
     // Pinned section headers in the item pane (Extras; 2026-11-03).
     { id: "sticky-heads", on: "both", perView: true, wire: (p, win) => p._wvApplyItemPaneStickyHeads(win) },
+    // A section locked at the bottom of the item pane (pane-lock.ts, MJT 2026-11-22):
+    // the padlocks, the side navigation's entries, the per-view lock. The reader
+    // tabs' context panes created later: the pane observer.
+    { id: "pane-lock", on: "both", perView: true, wire: (p, win) => p._wvPaneLockWire(win) },
     // The pinned section and open sections per main window (the first keeps
     // Zotero's own settings; pane.ts _wvWireWindowPanePrefs). The managed
     // init wires a new window itself; this entry covers a reload.
@@ -172,12 +358,36 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     // WV-TEMP-133039: Zotero 896a3f829's stuck drop-row clear, backported
     // until a Zotero carries it (then it installs nothing).
     { id: "stuck-drop-row", on: "both", views: true, wire: (p, win) => p._wvWireStuckDropRowFix(win) },
-    { id: "pane-drag-no-collapse", on: "both", wire: (p, win) => p._wvApplyPaneDragNoCollapse(win) },
+    { id: "pane-drag-no-collapse", on: "both", perView: true, wire: (p, win) => p._wvApplyPaneDragNoCollapse(win) },
     { id: "collections-tree-aids", on: "both", views: true, wire: (p, win) => p._wvApplyCollectionsTreeAids(win) },
     // Hidden collections: per window (the store loads once, then refreshes
     // every window that has something hidden). Retries on its own until the
     // collections tree exists.
     { id: "hidden-collections", on: "both", perView: true, wire: (p, win) => { p._wvHidApply(win); p._wvHidLoad(); } },
+    // The Group Libraries line folds (group-fold.ts): a layer on the window's
+    // CollectionTree class, so a tree built later folds from its first refresh
+    // (no `views`: on Zotero 9/10 this runs before the pane's trees exist),
+    // and the trees already there; each further library tab's on its view.
+    { id: "group-fold", on: "both", perView: true, wire: (p, win) => p._wvGfWire(win) },
+    // Folders for saved searches (search-folders.ts): a layer on the window's
+    // CollectionTree class regroups a library's saved searches under folders Weavero
+    // keeps; each pane tree's folder toggle, clicks and right-click; the collection
+    // menu's Move to Folder.
+    { id: "search-folders", on: "both", perView: true, wire: (p, win) => p._wvSfWire(win) },
+    // The bookmarks layout of the collections column (bm-layouts.ts, a trial switched in
+    // Settings): the shown layout's parts and the shared list (bookmarks-pane.ts) in each
+    // library view's column, the window's state on them; a change of layout places the
+    // Bookmarks and Researchers buttons again.
+    // `views`: the column is a library view's; each further library tab builds its own.
+    { id: "bookmarks-layout", on: "both", views: true, perView: true, wire: (p, win) => p._wvBmLayoutWire(win) },
+    // The funnel above the collections pane (coll-funnel.ts): its sheet, a button in each library
+    // view's collections toolbar; no layer of its own: the rows it takes out go through the hidden
+    // collections' `wv-hid` layers (entry "hidden-collections"), its marks through the Group
+    // Libraries fold's class layer (entry "group-fold").
+    // `views`: the toolbar is a library view's; each further library tab gets its button. Its
+    // undo gives every tree its rows back -- not while Zotero quits.
+    { id: "coll-funnel", on: "both", views: true, perView: true, skipOnShutdown: true,
+        unwire: (p, win) => { p._wvCfUnwireWin(win); }, wire: (p, win) => p._wvCfWire(win) },
     // The open Collections and Libraries Managers name their window once
     // there are several: a window opening changes the count (the title is
     // re-read). Load-only: init's window was open already. (Lived in
@@ -192,13 +402,24 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
             win.setTimeout(() => { try { const lp = live(); if (lp) lp._wvMigrateIndexTitles(); } catch (e) {} }, 20000);
         }
     } },
-    { id: "collections-search-toggle", on: "both", wire: (p, win) => p._wvWireCollectionsSearchToggle(win) },
-    { id: "collection-tree-gestures", on: "both", wire: (p, win) => p._wvWireCollectionTreeGestures(win) },
+    { id: "collections-search-toggle", on: "both", perView: true, wire: (p, win) => p._wvWireCollectionsSearchToggle(win) },
+    { id: "collection-tree-gestures", on: "both", perView: true, wire: (p, win) => p._wvWireCollectionTreeGestures(win) },
     { id: "menu-ghost-workaround", on: "both", wire: (p, win) => p._wvWireMenuGhostWorkaround(win) },
+    // Weavero's menu icons load at once: Firefox 153's lazy menu icons can stay
+    // blank in a popup (lib/menu.ts wvMenuImage, Mozilla bug 2084270; MJT
+    // 2026-12-02). Guard: test/menu-icons-eager.spec.js.
+    { id: "menu-icons-eager", on: "both", unwire: "auto", wire: (p, win) => wvMenuIconsWire(win, p._wvWireTag()) },
+    // Zotero's progress window (Find Full Text, Retrieve Metadata) opens from whichever main
+    // window was focused last: each one carries the layer (progress-window.ts).
+    { id: "progress-window", on: "both", wire: (p, win) => p._wvWireProgressWindow(win) },
     { id: "reader-find-key", on: "both", wire: (p, win) => p._wvWireReaderFindKey(win) },
-    { id: "column-picker-mark", on: "both", wire: (p, win) => p._wvWireColumnPickerMark(win) },
-    { id: "column-picker-native-fix", on: "both", wire: (p, win) => p._wvWireColumnPickerNativeFix(win) },
-    { id: "items-cross-window-drop", on: "both", nativeOff: true, wire: (p, win) => p._wvWireItemsCrossWindowDrop(win) },
+    // WV-TEMP-134355: a lost lookup-engine icon is downloaded again when the
+    // user first opens the Locate menu, never at startup.
+    { id: "locate-icons-first-use", on: "both", unwire: "auto", wire: (p, win) => p._wvWireLocateIconsFirstUse(win) },
+    { id: "column-picker-mark", on: "both", unwire: "auto", wire: (p, win) => p._wvWireColumnPickerMark(win) },
+    // A hand-made wrap of the window's XULPopupElement.prototype (macOS): its own undo.
+    { id: "column-picker-native-fix", on: "both", unwire: (p, win) => p._wvUnwireColumnPickerNativeFix(win), wire: (p, win) => p._wvWireColumnPickerNativeFix(win) },
+    { id: "items-cross-window-drop", on: "both", nativeOff: true, unwire: "auto", wire: (p, win) => p._wvWireItemsCrossWindowDrop(win) },
     // Edit > Undo hook + the reader's Ctrl+Y (until 0.21.7 only the init loop
     // wired them: a window opened later had neither).
     { id: "edit-undo-menu", on: "both", wire: (p, win) => p._wvWireEditUndoMenu(win) },
@@ -216,7 +437,8 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     { id: "overlay-focus-follow", on: "load", wire: (p, win) => p._wvWireOverlayFocusFollow(win) },
     // Restore breadcrumbs: log restoreState inputs/outputs + early closes.
     // BEFORE managed-window (see ORDER MATTERS above).
-    { id: "restore-trace-mark", on: "load", wire: (p, win) => p._wvTrace("onMainWindowLoad: " + (p._wvWindowName ? p._wvWindowName(win) : "?")) },
+    // The window by its place, never its name (a custom window title is the user's).
+    { id: "restore-trace-mark", on: "load", wire: (p, win) => p._wvTrace("onMainWindowLoad: main window #" + (p._wvWindowIndex ? p._wvWindowIndex(win) + 1 : "?")) },
     { id: "restore-tracing", on: "both", wire: (p, win) => p._wvWireRestoreTracing(win) },
     { id: "managed-window", on: "load", nativeOff: true, wire: (p, win) => p._wvAdoptPendingDevWindow(win) },
     // Scope this window's context pane to its OWN tabs, so a reader-tab select
@@ -281,14 +503,45 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     // Zotero's unload check and context-pane handler, the splits of a restart.
     { id: "tab-split", on: "both", wire: (p, win) => p._wvTabSplitWire(win) },
     { id: "multi-open-consolidation", on: "both", wire: (p, win) => p._wvSetupMultiOpenConsolidation(win) },
-    { id: "bookmarks-toolbar-button", on: "both", wire: (p, win) => {
+    { id: "bookmarks-toolbar-button", on: "both", perView: true, wire: (p, win) => {
         if (p._getEnableLibraryBookmarks()) p._setupBookmarksToolbarButton(win);
     } },
+    // The Researchers button after Bookmarks in the collections toolbar (people-toolbar.ts,
+    // MJT 2026-11-27). `views`: a window opened mid-session gets its toolbar with its library
+    // view; `perView`: each library tab has a toolbar of its own (zotero#6035). Its undo
+    // takes the buttons and their menu away (the listeners are on the buttons).
+    { id: "people-toolbar-button", on: "both", views: true, perView: true,
+        unwire: (p, win) => p._wvPpTbRemove(win), wire: (p, win) => p._wvPpTbWire(win) },
     { id: "pane-observer", on: "both", wire: (p, win) => p._setupPaneObserver(win) },
-    { id: "items-list-filter", on: "both", wire: (p, win) => p._setupItemsListFilter(win) },
+    // The default attachment in the item pane (attachments.ts, MJT
+    // 2026-11-19): the right-click on an Attachments / Notes row, the
+    // window's Attachments class ordering the default first, the marks drawn
+    // so far (the pane observer above draws the rest).
+    { id: "defpane", on: "both", wire: (p, win) => p._wvDefPaneWire(win) },
+    // Merging duplicates: the newest item first and the master (merge-order.ts,
+    // WV-TEMP-3884; MJT 2026-12-03). A layer on the window's own merge pane class;
+    // perView: Zotero 11 defines it with the window's first library view. Its undo
+    // puts an open merge back in Zotero's order, then the layer comes off.
+    { id: "merge-newest", on: "both", perView: true, unwire: (p, win) => p._wvMergeOrderUnwire(win), wire: (p, win) => p._wvMergeOrderWire(win),
+        keepAtClose: "the class dies with its window; reordering a pane of a closing window is wasted work (Zotero 11 runs the unload inside ZoteroPane.destroy())" },
+    // Not Duplicates (nondup.ts, MJT 2026-12-04): the button beside Zotero's Merge
+    // button, a layer on the window's own merge pane class (perView as merge-newest).
+    { id: "nondup-pane", on: "both", perView: true, unwire: (p, win) => p._wvNdPaneUnwire(win), wire: (p, win) => p._wvNdPaneWire(win),
+        keepAtClose: "the class dies with its window (as merge-newest)" },
+    // perView: the bar, the button and the tree observer go into a library view. On
+    // 11.0-beta.7 a new window has none yet at onMainWindowLoad, and nothing called this
+    // again: no window opened there had the filter (2026-12-03). One bar per window: a
+    // further view finds it there and _wvFilterViewShown moves it.
+    { id: "items-list-filter", on: "both", perView: true, wire: (p, win) => p._setupItemsListFilter(win) },
     // The view half again once the view exists (the panel's wv-filter-bar
     // guard stops a second _setupItemsListFilter before it).
     { id: "items-list-filter-view", on: "both", views: true, wire: (p, win) => p._wvWireItemsFilterView(win) },
+    // WV-TEMP-132551: an expand or collapse in the items list redraws "N items in this
+    // view" (upstream register #1; upstream-fixes.ts; installs nothing once the row
+    // provider's toggles redraw it themselves). Every library view's, each further
+    // library tab too (perView). After the filter's view half: its manual-expand layer
+    // on toggleOpenState stays the inner one.
+    { id: "row-count-redraw", on: "both", views: true, perView: true, wire: (p, win) => p._wvWireRowCountFix(win) },
     { id: "tabs-menu-library-sort", on: "both", wire: (p, win) => p._setupTabsMenuLibrarySort(win) },
     { id: "libraries-box-highlight", on: "both", wire: (p, win) => p._setupLibrariesBoxHighlight(win) },
     // Re-apply CSS-class state (these set classes on root.documentElement).
@@ -338,11 +591,12 @@ export const WV_MAIN_WIRES: WvMainWire[] = [
     } },
     // Tiered item-pane count. Wraps the item pane's message setter, so it
     // must be per-window and re-hooked on reload.
-    { id: "item-count-breakdown", on: "both", wire: (p, win) => p._wvWireItemCountBreakdown(win) },
+    { id: "item-count-breakdown", on: "both", perView: true, wire: (p, win) => p._wvWireItemCountBreakdown(win) },
     // Issue #29: only let close-automation see a document's LAST view.
-    { id: "last-view-close-guard", on: "both", wire: (p, win) => p._wvWireLastViewCloseGuard(win) },
-    // Quick-copy shortcuts honour the tab multi-selection.
-    { id: "quick-copy-multi-tab", on: "both", wire: (p, win) => p._wvWireQuickCopyMultiTab(win) },
+    { id: "last-view-close-guard", on: "both", unwire: "auto", wire: (p, win) => p._wvWireLastViewCloseGuard(win) },
+    // Quick-copy shortcuts honour the tab multi-selection. A hand-made wrap of
+    // ZoteroPane.copySelectedItemsToClipboard (pane.ts): its own undo.
+    { id: "quick-copy-multi-tab", on: "both", unwire: (p, win) => p._wvUnwireQuickCopyMultiTab(win), wire: (p, win) => p._wvWireQuickCopyMultiTab(win) },
 ];
 
 // Standalone READER windows (`zotero:reader`), the same idea (wiring slice 2,
@@ -401,12 +655,19 @@ export const WV_READER_WIRES: WvReaderWire[] = [
     // closes (a dead entry wedges Reader.open and Session.save).
     { id: "readers-cleanup", on: ["render", "init"], anyReader: true, wire: (p, win) => p._wvWireReaderWindowReadersCleanup(win) },
     { id: "reopen-closed-shortcut", on: ["render", "init"], anyReader: true, wire: (p, win) => p._wvWireReopenClosedShortcut(win) },
+    // Weavero's menu icons load at once (lib/menu.ts wvMenuImage; the main
+    // table's "menu-icons-eager").
+    { id: "menu-icons-eager", on: ["render", "init", "pref"], anyReader: true, wire: (p, win) => wvMenuIconsWire(win, p._wvWireTag()) },
     // Ctrl+N (new main window) whatever the title-bar option: it came only
     // with the strip (MJT 2026-10-13, survey §3.5).
     { id: "new-window-shortcut", on: ["render", "init"], anyReader: true, wire: (p, win) => p._wvWireNewWindowShortcut(win) },
     // Uninit the window's mounted (non-native) readers when it closes. Also
     // wired when a tab mounts; here so a reload re-wires it.
     { id: "wt-teardown", on: ["render", "init"], anyReader: true, wire: (p, win) => p._wvWTWireWindowTeardown(win) },
+    // A note tab whose editor left the window (a chrome strip took its `wv-`
+    // id) gets a new one: the tab model outlives the instance, nothing else
+    // mounts it again (dev.99 triage, 2026-11-27).
+    { id: "wt-note-remount", on: ["init"], anyReader: true, wire: (p, win) => p._wvWTRemountDetachedNotes(win) },
     // Title bar -> tab strip + hidden menu bar, or both torn down when the
     // option is off.
     { id: "tab-strip", on: ["render", "init", "pref"], wire: (p, _win, r) => p._ensureReaderWindowTabStrip(r) },
@@ -417,6 +678,9 @@ export const WV_READER_WIRES: WvReaderWire[] = [
     // exists), Colour and Tag Selector.
     { id: "layout-menu", on: ["render", "init"], anyReader: true, wire: (p, win) => p._wvWireLayoutMenu(win) },
     { id: "item-pane", on: ["render", "init"], wire: (p, _win, r) => p._ensureReaderWindowItemPane(r) },
+    // WV-TEMP-INFOROWS (#92): the item pane above has its own Info box class (the window's
+    // registry); upstream-fixes.ts.
+    { id: "info-rows", on: ["render", "init"], wire: (p, win) => p._wvWireInfoRowsFix(win) },
     // The render path appends the button through the event's own `append`
     // (_toolbarHandlerImpl); the other paths add or remove it in the page.
     { id: "move-to-tab-button", on: ["init", "pref"], wire: (p, _win, r) => p._wvSyncReaderMoveButton(r) },
@@ -446,28 +710,88 @@ class _WindowWiringMixin {
         const later: WvMainWire[] = [];
         const native = wvNativeWindows();
         // This pass wires the view on screen: _wvLibraryViewActivated is for the others.
-        const stampView = () => { try { if (ZP && ZP.libraryView) ZP.libraryView._wvViewWireTag = p._wvWireTag(); } catch (e) {} };
+        // A view still loading (libraryView.js load sets `loaded` after its trees) stays
+        // unstamped: the entries that read its elements may have found none yet, and its
+        // onLibraryViewLoad then runs the table for it. Stamped, the activation skipped it
+        // (review of paneviews, 2026-12-05).
+        const stampView = () => { try { if (ZP && ZP.libraryView && ZP.libraryView.loaded !== false) ZP.libraryView._wvViewWireTag = p._wvWireTag(); } catch (e) {} };
         if (viewsNow) stampView();
         for (const e of WV_MAIN_WIRES) {
             if (p._wvDestroyed) return;
             if (path === "init" && e.on !== "both") continue;
             if (native && e.nativeOff) continue;
             if (e.views && !viewsNow) { later.push(e); continue; }
-            try { e.wire(p, win); }
+            try { wireEntry(p, win, e); }
             catch (err) { Zotero.debug("[Weavero] wire " + e.id + " err: " + err); }
         }
-        // No library view: nothing to wait for. Zotero runs onMainWindowLoad, and
-        // with it this table, when one loads (_wvWinStateOpened).
-        if (later.length && !(native && ZP && !ZP.libraryView)) {
+        // Zotero 11.0-beta.7+ (zotero#6101) calls onMainWindowLoad BEFORE the window's
+        // tabs open, so no view is there yet, and tells plugins of each library view
+        // once it has loaded: onLibraryViewLoad wires it (_wvLibraryViewLoaded). Until
+        // then the `views` entries were dropped here and only the 10-s poll after a tab
+        // switch made up for them (2026-12-03). A view already loaded (init, reload)
+        // still waits here.
+        const viewHookComes = wvLibraryViewHooks() && !(ZP && ZP.libraryView && ZP.libraryView.loaded);
+        // Betas 4-6, no library view: nothing to wait for. Zotero runs
+        // onMainWindowLoad, and with it this table, when one loads (_wvWinStateOpened).
+        if (later.length && !viewHookComes && !(native && ZP && !ZP.libraryView)) {
             p._wvWhenPaneViewsReady(win, (lp: any) => {
                 stampView();
                 for (const e of later) {
-                    try { e.wire(lp, win); }
+                    try { wireEntry(lp, win, e); }
                     catch (err) { Zotero.debug("[Weavero] wire " + e.id + " (views) err: " + err); }
                 }
             });
         }
     }
+
+    /** Unwire main window `win` (ADR-0001): every entry that declares its undo, in
+     *  REVERSE table order, each on its own (one throwing must not skip the rest);
+     *  then the window's ownership records go, those of an entry left on aside (its
+     *  layer is still there: a disable while the window closes takes it off by them;
+     *  guard test/people-tab-session.spec.js). At the window's close
+     *  (_wvMainWindowTeardown) and at a disable or reload (destroy()). `shutdown`:
+     *  Zotero is quitting, so `skipOnShutdown` entries are left alone. `close`: the
+     *  window itself is closing, so `keepAtClose` entries are left on it. The entries
+     *  not migrated yet keep their hand-written undo, beside this call. */
+    _wvUnwireMainWindow(win: any, opts?: { shutdown?: boolean; close?: boolean }) {
+        if (!win) return;
+        const p: any = this;
+        const kept = new Set<string>();
+        try {
+            for (let i = WV_MAIN_WIRES.length - 1; i >= 0; i--) {
+                const e = WV_MAIN_WIRES[i];
+                if (!e.unwire) continue;
+                if (e.skipOnShutdown && opts && opts.shutdown) continue;
+                if (e.keepAtClose && opts && opts.close) { kept.add(e.id); continue; }
+                try { unwireEntry(p, win, e); }
+                catch (err) { Zotero.debug("[Weavero] unwire " + e.id + " err: " + err); }
+            }
+        }
+        finally { wvWireOwnedForget(win, kept); }
+    }
+
+    /** Unwire entry `id` alone on `win` (test/window-unwire.spec.js). False when
+     *  the entry declares no undo. */
+    _wvUnwireMainEntry(win: any, id: string): boolean {
+        const e = WV_MAIN_WIRES.find((x) => x.id === id);
+        if (!e || !e.unwire || !win) return false;
+        unwireEntry(this, win, e);
+        return true;
+    }
+
+    /** Wire entry `id` alone on `win`, as the table does -- never a `nativeOff`
+     *  entry on a Zotero with its own windows (test/window-unwire.spec.js). */
+    _wvWireMainEntry(win: any, id: string): boolean {
+        const e = WV_MAIN_WIRES.find((x) => x.id === id);
+        if (!e || !win || win.closed || (this as any)._wvDestroyed) return false;
+        if (e.nativeOff && wvNativeWindows()) return false;
+        wireEntry(this, win, e);
+        return true;
+    }
+
+    /** What entry `id` installed on `win`, as recorded (lib/wire-owner.ts; for
+     *  test/window-unwire.spec.js). */
+    _wvMainWireOwned(win: any, id: string) { return wvWireOwned(win, id); }
 
     /** The reader-window table, for test/window-wiring-table.spec.js. */
     _wvReaderWires(): WvReaderWire[] { return WV_READER_WIRES; }
@@ -524,10 +848,12 @@ class _WindowWiringMixin {
      *  Window" menu entry inside it and (b) marks it for capture into
      *  Weavero's own store. It then either restores its saved tab group
      *  (startup restore) or starts clean -- library tab only (manual new
-     *  window). No pane relabel: Zotero already restores only the oldest
-     *  pane (the anchor), so managed windows are skipped for free; Weavero
-     *  recreates them itself. Load path only: a pending spawn belongs to the
-     *  window being loaded. */
+     *  window). Zotero 10 saves one pane entry per main window (session.js
+     *  save) but restores the FIRST one into every main window that loads
+     *  (zoteroPane.js 10.0.8, "Restore pane state"), so a managed window would
+     *  mirror the anchor's tabs: `_wvSuppressNativePaneRestore` below swallows
+     *  that, and Weavero recreates the window's own tabs itself. Load path
+     *  only: a pending spawn belongs to the window being loaded. */
     _wvAdoptPendingDevWindow(this: any, _window: any) {
         try {
             if (this._wvPendingDevWindow && _window && !_window._wvManagedWindow) {
@@ -625,9 +951,10 @@ class _WindowWiringMixin {
         return !!win.document.getElementById("collection-tree");
     }
 
-    /** A library tab came on screen. Zotero makes its view the first time, and tells
-     *  plugins only about a window's first view, so the wiring the views need runs
-     *  here, once a view, and the filter moves to it. */
+    /** A library tab came on screen. Zotero makes its view the first time, and betas
+     *  4-6 told plugins only about a window's first view, so the wiring the views need
+     *  runs here, once a view, and the filter moves to it. On 11.0-beta.7+ a view is
+     *  wired when it loads (_wvLibraryViewLoaded); this stays for the view switch. */
     _wvLibraryViewSync(win: any) {
         if (!wvNativeWindows() || !win || win.closed) return;
         const Z = win.Zotero_Tabs, ZP = win.ZoteroPane;
@@ -661,14 +988,63 @@ class _WindowWiringMixin {
             view._wvViewWireTag = tag;
             for (const e of WV_MAIN_WIRES) {
                 if (!(e.views || e.perView) || e.nativeOff) continue;
-                try { e.wire(p, win); }
+                try { wireEntry(p, win, e); }
                 catch (err) { Zotero.debug("[Weavero] wire " + e.id + " (view) err: " + err); }
             }
             try { p._wvInstallCollapseToQuickSearch(win); } catch (e) {}
         }
         p._wvFilterViewShown(win, view);
+        // The hidden collections' dots on the tree now on screen (its rows render as it shows;
+        // its own observer follows them after that).
+        try { p._wvHidDecorate(win); } catch (e) {}
         // Multi-line titles leave a tab in the back alone: its rows now.
         try { p._wvTlViewShown(win); } catch (e) {}
+    }
+
+    /** onLibraryViewLoad (Zotero 11.0-beta.7+, zotero#6101): library view `view` of
+     *  `win` has loaded. Wired through the per-view path (_wvLibraryViewActivated,
+     *  once a view by its stamp) as soon as it is the window's active view and its
+     *  items tree is in the document: right after the load the tree's id still reads
+     *  "null-tab-..." (traced 2026-11-07, _wvLibraryViewSync). Bounded, 10 s. A view
+     *  that is not the active one (Zotero loads a view when its tab is shown, so this
+     *  is rare) is left to the tab-select path, which wires it when it comes on
+     *  screen. */
+    _wvLibraryViewLoaded(win: WvViewWin | null, view: WvLibView | null) {
+        if (!win || !view) return;
+        let n = 0;
+        const tick = () => {
+            try {
+                const lp = live();
+                if (!lp || win.closed || view._destroyed) return;
+                const ZP = win.ZoteroPane;
+                const active = ZP ? ZP.libraryView : null;
+                if (active && active !== view) return;
+                const iv = view.itemsView;
+                if (active === view && view.loaded && iv && view.collectionsView && iv.id && win.document.getElementById(iv.id)) {
+                    lp._wvLibraryViewActivated(win, view);
+                    return;
+                }
+                if (++n < 100) win.setTimeout(tick, 100);
+            }
+            catch (e) { Zotero.debug("[Weavero] _wvLibraryViewLoaded err: " + wvTabSessionErrText(e)); }
+        };
+        tick();
+    }
+
+    /** onLibraryViewUnload (Zotero 11.0-beta.7+): view `view` of `win` goes -- a
+     *  library tab closed, or its window closing. Every undo in the table is per
+     *  WINDOW (ADR-0001) and the window stays with its other views, so nothing of the
+     *  table comes off here (the window's own close unwires it, onMainWindowUnload);
+     *  what Weavero keeps per view is keyed by the view and goes with it. Only the
+     *  view's wire stamp goes, and the two entries that sit on one view with listeners
+     *  on the window besides (pane.ts _wvCollectionsViewGone). */
+    _wvLibraryViewUnloaded(win: WvViewWin | null, view: WvLibView | null) {
+        try { if (view) delete view._wvViewWireTag; } catch (e) {}
+        try {
+            const lp = live();
+            if (lp && win && view) lp._wvCollectionsViewGone(win, view);
+        }
+        catch (e) { Zotero.debug("[Weavero] _wvLibraryViewUnloaded err: " + wvTabSessionErrText(e)); }
     }
 
     /** Run `fn(livePlugin)` once main window `win` has BOTH pane views.

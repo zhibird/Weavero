@@ -57,6 +57,11 @@ export const URL_EXTERNAL_SVG =
 // A data: URI can't consult light-dark(), so the baked stem colour
 // is a mid amber that reads in both themes.
 export const WV_FUNNEL_STEM_COLOR = "#f0a824";
+// The tab sessions' amber (List All Tabs: the "S" badge, the current session's
+// box; the session bookmark's badge, lib/session-bm.ts). Its R,G,B, so a rule
+// can take it with an alpha: `rgba(" + WV_SESSION_AMBER_RGB + ",0.2)`. Not the
+// funnel stem's amber (#f0a824 = 240,168,36): the two were drawn apart.
+export const WV_SESSION_AMBER_RGB = "214,158,46";
 // The hollow funnel outline from chrome://zotero/skin/16/universal/
 // filter.svg, byte-identical (pixel-sharp rule: keep Zotero's artwork
 // verbatim).
@@ -70,6 +75,50 @@ export const WV_FUNNEL_DATA_URI = "data:image/svg+xml," + encodeURIComponent(
     + '<path fill-rule="evenodd" clip-rule="evenodd" d="' + WV_FUNNEL_PATH + '" fill="context-fill"/>'
     + '<path clip-path="url(#wvstem)" fill-rule="evenodd" clip-rule="evenodd" d="' + WV_FUNNEL_PATH + '" fill="' + WV_FUNNEL_STEM_COLOR + '"/>'
     + '</svg>');
+
+/** The amber STEM of a Weavero funnel on a XUL toolbar button (the items toolbar's, filter.ts;
+ *  the collections toolbar's, coll-funnel.ts): a SECOND copy of Zotero's own funnel artwork, put
+ *  right after the button's `.toolbarbutton-icon` (16 px: the funnel renders at 16 whatever its
+ *  width attributes say, measured), pulled exactly over it by a -16-px start margin (net width 0,
+ *  so a ▾ after it stays beside the icon), clipped to the stem -- 44% is just below the cone/stem
+ *  junction, y 6.7 of 16 -- and tinted through context-fill. A chrome image can consult
+ *  light-dark(), so these buttons get per-theme ambers (user-approved) instead of the baked
+ *  WV_FUNNEL_STEM_COLOR. Amber, not accent blue: accent means active / selected, which the
+ *  buttons' dot says. One helper for both buttons (MJT 2026-11-29: the collections funnel had
+ *  only the bare glyph). */
+export function wvFunnelStemEl(doc: Document): XULElement {
+    const stem = doc.createXULElement("image") as XULElement;
+    stem.className = "wv-filter-stem";
+    stem.setAttribute("src", "chrome://zotero/skin/16/universal/filter.svg");
+    stem.setAttribute("width", "16");
+    stem.setAttribute("height", "16");
+    stem.style.setProperty("-moz-context-properties", "fill");
+    stem.style.marginInlineStart = "-16px";
+    stem.style.clipPath = "inset(44% 0 0 0)";
+    stem.style.fill = WV_AMBER_THEMED;
+    stem.style.pointerEvents = "none";
+    return stem;
+}
+
+// The padlock's colours (tab-split-dock.ts WV_LOCK_ICON_LIGHT / _DARK, the one
+// padlock of every lock): its gold per theme -- the darker gold on a light
+// background, where the bright one vanishes at 16 px; the bright gold on a dark
+// one -- and the steel-grey shackle, the same in both.
+export const WV_LOCK_GOLD_LIGHT = "#a87100";
+export const WV_LOCK_GOLD_DARK = "#f5b30f";
+export const WV_LOCK_SHACKLE_COLOR = "#8a949d";
+
+// Firefox 157 "nova" selected tab (tab-groups.ts _wvEnsureSelectedTabRing, sheet
+// wv-selected-tab-ring, while weavero.selectedTabRing is on): the 1-px ring
+// (--color-violet-30 -> --color-orange-30 at 96deg, the same in both themes),
+// the selected fill (nova's --background-color-box, light / dark) and the pill
+// radius (--tab-border-radius = 24px). The ring sheet publishes them as
+// --wv-ff-ring / --wv-ff-tab-selected; other surfaces that wear the ring (the
+// Tabs layout's view switch, left-tabs.ts) read those variables, never a copy.
+export const WV_NOVA_RING_GRADIENT = "linear-gradient(96deg, #b89cff 20.68%, #ff9565 79.34%)";
+export const WV_NOVA_TAB_SELECTED_LIGHT = "#ffffff";
+export const WV_NOVA_TAB_SELECTED_DARK = "#171519";
+export const WV_NOVA_PILL_RADIUS = "24px";
 
 // Chain (relations) icon SVG markup with a `__FILL__` placeholder
 // for the path's fill color. Used at init() to bake light + dark
@@ -148,6 +197,83 @@ export const BOOKMARK_PATH_20 =
 export const BOOKMARK_PATH_14 =
     "M3 1H11V13L7 10L3 13ZM4 2H10V11.5L7 9L4 11.5Z";
 
+// Weavero's Bookmarks ribbon (MJT 2026-12-06: "the bottom half in the same color as the bottom
+// half of the funnel", on every Bookmarks icon): BOOKMARK_PATH / BOOKMARK_PATH_20 cut at half
+// height -- y 8 of 16, y 10 of 20, both whole pixel rows -- the top half in the icon's own ink,
+// the bottom half amber, as a Weavero funnel's stem. Two paths rather than a clipPath: an inline
+// SVG repeated in one document would repeat a clipPath id. Bookmark ENTRY icons (a page, a
+// position, a text) stay one colour.
+export const BOOKMARK_RIBBON_TOP = "M3 1H13V8H3ZM4 2H12V8H4Z";
+export const BOOKMARK_RIBBON_BOTTOM = "M3 8H13V15L8 12L3 15ZM4 8H12V13.234L8 10.834L4 13.234Z";
+export const BOOKMARK_RIBBON_20_TOP = "M4 1H16V10H4ZM5 2H15V10H5Z";
+export const BOOKMARK_RIBBON_20_BOTTOM = "M4 10H16V19L10 15L4 19ZM5 10H15V16.5L10 13.5L5 16.5Z";
+/** The per-theme amber of the funnel stems Zotero's chrome draws (wvFunnelStemEl): the darker
+ *  amber on a light background, the bright one on a dark.
+ *  The light one sits among Zotero's own section icons in the item pane's side navigation
+ *  (Tags `--accent-orange` #ff794c, hue 15; Related `--accent-wood` #cc7a52, hue 20;
+ *  zotero scss/themes/_light.scss, scss/abstracts/_variables.scss `$item-pane-sections`): it
+ *  stays at least 15 degrees of hue toward yellow from both (#b07400: hue 39.5) and at least
+ *  3:1 against the light side pane `--color-sidepane` #f2f2f2 (3.51; non-text icon contrast).
+ *  #b45309 (hue 26) read as Zotero's peach (MJT 2026-12-10 16:23: "A bit more yellow would be
+ *  better in light mode"). */
+export const WV_AMBER_LIGHT = "#b07400";
+export const WV_AMBER_DARK = "#fbbf24";
+export const WV_AMBER_THEMED = "light-dark(" + WV_AMBER_LIGHT + ", " + WV_AMBER_DARK + ")";
+
+/** Weavero's identity on an icon it puts among Zotero's own icons of the same kind (g5cf.5,
+ *  MJT 2026-12-10, forum thread 135141: "I have adopted the orange bottom identity"): the glyph
+ *  drawn twice, its upper half in `ink`, its lower half in `amber` -- as the funnel's stem and the
+ *  Bookmarks ribbon. A data: URI, so no light-dark(): the caller passes each theme's pair
+ *  (WV_AMBER_LIGHT with the light ink, WV_AMBER_DARK with the dark; Zotero's ItemPaneManager takes
+ *  `icon` and `darkIcon`). `body(paint)` returns the glyph's markup painted with `paint`. The cut
+ *  is the viewBox's middle: y 12 of the 24-unit grid falls on a whole pixel at 16 and 20 px. */
+export function wvAmberHalfIconUri(size: number, viewBox: string, body: (paint: string) => string, ink: string, amber: string): string {
+    const [x, y, w, h] = viewBox.split(/[\s,]+/).map(Number);
+    const mid = y + h / 2;
+    return "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size
+        + '" viewBox="' + viewBox + '" fill="none" aria-hidden="true">'
+        + '<clipPath id="wvidtop"><rect x="' + x + '" y="' + y + '" width="' + w + '" height="' + (h / 2) + '"/></clipPath>'
+        + '<clipPath id="wvidbot"><rect x="' + x + '" y="' + mid + '" width="' + w + '" height="' + (h / 2) + '"/></clipPath>'
+        + '<g clip-path="url(#wvidtop)">' + body(ink) + "</g>"
+        + '<g clip-path="url(#wvidbot)">' + body(amber) + "</g></svg>");
+}
+
+/** The ribbon's markup at 16 or 20 px: `ink` paints the top half (`context-fill`,
+ *  `currentColor`), `amber` the bottom -- `context-stroke` where the image's element sets
+ *  `stroke: WV_AMBER_THEMED` (a XUL image Weavero styles), WV_FUNNEL_STEM_COLOR where nothing
+ *  can (a menu icon; the reader page, as its funnels). `bare`: no xmlns / size (markup put in
+ *  a page's innerHTML, sized by its CSS). */
+export function wvRibbonSvg(size: 16 | 20, ink: string, amber: string, bare?: boolean): string {
+    const top = size === 20 ? BOOKMARK_RIBBON_20_TOP : BOOKMARK_RIBBON_TOP;
+    const bottom = size === 20 ? BOOKMARK_RIBBON_20_BOTTOM : BOOKMARK_RIBBON_BOTTOM;
+    return '<svg' + (bare ? '' : ' xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '"')
+        + ' viewBox="0 0 ' + size + ' ' + size + '">'
+        + '<path fill="' + ink + '" fill-rule="evenodd" clip-rule="evenodd" d="' + top + '"/>'
+        + '<path fill="' + amber + '" fill-rule="evenodd" clip-rule="evenodd" d="' + bottom + '"/></svg>';
+}
+
+/** The 16-px ribbon as inline SVG in a chrome document (the filter's Has Bookmarks tile, the
+ *  bookmarks tree's heading): the top half in currentColor, the bottom in WV_AMBER_THEMED.
+ *  Paint is set as style on each path, so a class rule on the root (`.wv-filter-svg`'s fill and
+ *  stroke) reaches neither (src-ts-ui.md, inline SVG). */
+export function wvRibbonEl(doc: Document, attrs: { [name: string]: string | number }): SVGSVGElement {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = doc.createElementNS(ns, "svg") as SVGSVGElement;
+    for (const k of Object.keys(attrs)) svg.setAttribute(k, String(attrs[k]));
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.style.stroke = "none";
+    for (const [d, paint] of [[BOOKMARK_RIBBON_TOP, "currentColor"], [BOOKMARK_RIBBON_BOTTOM, WV_AMBER_THEMED]]) {
+        const p = doc.createElementNS(ns, "path") as SVGPathElement;
+        p.setAttribute("fill-rule", "evenodd");
+        p.setAttribute("clip-rule", "evenodd");
+        p.setAttribute("d", d);
+        p.style.fill = paint;
+        p.style.stroke = "none";
+        svg.appendChild(p);
+    }
+    return svg;
+}
+
 // URL_SCHEMES (the user-toggleable scheme registry) lives in
 // modules/url.ts now and is re-imported here for the few non-URL
 // call sites (CSS selector building, default-pref seeding,
@@ -182,6 +308,17 @@ export const PLUGIN_CSS = [
     "  background: rgba(255, 255, 255, 0.08);",
     "}",
     "." + BTN_TREE_CLASS + " { font-size: 12px; vertical-align: middle; }",
+    // The default-attachment marks on the rows of the item pane's
+    // Attachments and Notes sections (attachments.ts _wvDefPaneDecorate):
+    // a box on the title's line, as tall as it (the clicky-item mixin's
+    // `.label`: padding-block 2px, one line), so a marked row is no taller;
+    // `contain: inline-size` with its own width (item-pane sections rule),
+    // the ▶️ emoji's own (17.85 px at 13 px, Windows, measured 2026-11-20),
+    // the ▷ centred in the same; the ▷ dimmed as the items list's.
+    ".wv-defpane-mark { flex: none; display: inline-flex; align-items: center; justify-content: center;"
+        + " box-sizing: content-box; height: 1lh; padding-block: 2px; width: 1.4em; contain: inline-size;"
+        + " white-space: nowrap; overflow: visible; user-select: none; }",
+    ".wv-defpane-mark[data-wv-mark='auto'] { opacity: .5; }",
     // Active-filter accent dot on the filter toolbar button — mirrors
     // the reader filter button's `.wv-rf-active` dot. The dot element is
     // always present; only shown when the button is `.wv-filter-tb-active`.
@@ -198,6 +335,52 @@ export const PLUGIN_CSS = [
     "  background: var(--color-accent, #5e6ad2); pointer-events: none;",
     "}",
     "#wv-filter-tb-button.wv-filter-tb-active .wv-filter-tb-dot { display: block; }",
+    // The funnel and Zotero's quick search share the items toolbar at any
+    // width (MJT 2026-11-25, "Some bad positioning of the funnels"). In a
+    // narrow items pane the button took its 40 px from the search's slot, and
+    // the search's contents did not shrink with it: they spilled past the slot
+    // and Zotero's own Advanced Search funnel slid under this one (Zotero
+    // 10.0.8, a 960-px window: slot 146 px, contents 166 px, 14 px of
+    // overlap; Zotero 11 the same below a ~1000-px window).
+    // (1) The button is as narrow as Zotero's plain toolbar buttons. Zotero
+    // gives every menu button of that toolbar 40 px (`#zotero-items-toolbar
+    // toolbarbutton[type="menu"]`); the doubled id out-ranks it. `type="menu"`
+    // stays: it is the toggle. Its ▾ BESIDE the icon, centred on it, as the
+    // reader toolbar's funnel draws it (reader-panels.ts .wv-rf-chev: the
+    // funnel, then the chevron, 8 px, in a 28-px button) and as the 40-px
+    // button had it: 2 + 16 + 8 + 2 = 28 px. Until 1.3.0-peoplenet.10 the ▾
+    // sat in the icon's lower corner (MJT 2026-11-25: "The arrow position for
+    // the funnel in the library tab is different from before, and from the
+    // one in a reader tab").
+    "#wv-filter-tb-button#wv-filter-tb-button { width: 28px; min-width: 28px; padding-inline: 2px; justify-content: flex-start; align-items: center; }",
+    "#wv-filter-tb-button > .toolbarbutton-menu-dropmarker {",
+    "  position: static; margin: 0; flex: none;",
+    "}",
+    // (2) The search's contents follow its slot. Zotero means them to
+    // (`quick-search-textbox #search-wrapper { min-width: 0 }`, "Let the
+    // wrapper shrink below its content width when the items pane is
+    // squeezed"), but the wrapper sits in a XUL <deck>, which "sizes to its
+    // largest panel and doesn't clamp the panel" (Zotero's own words, the
+    // reason it lays the deck out as flex while Advanced Search is open), so
+    // the field kept its 146-px width plus padding and spilled. The same
+    // flex layout for the plain search, the indicator out of it as Zotero
+    // has it then; and the slot may go below its 146-px base, so the toolbar
+    // ends inside the items pane. Zotero's 146-px `width` stays (without it
+    // the field's own wide intrinsic size held the toolbar at 493 px); the
+    // toolbar that holds the button gives up its automatic minimum instead --
+    // it is a flex item of a row, and that minimum, the sum of its children's
+    // widths, kept it 1 px past a 393-px items pane (Zotero 10). Only the
+    // search with this button after it, never while Advanced Search is open
+    // (Zotero's own rules hold there). Guard: test/filter-funnel-fit.spec.js.
+    ":has(> #wv-filter-tb-button) { min-width: 0; }",
+    "quick-search-textbox:not([advanced-search-open]):has(+ #wv-filter-tb-button) { min-width: 0; }",
+    "quick-search-textbox:not([advanced-search-open]):has(+ #wv-filter-tb-button) #search-deck {",
+    "  display: flex; min-width: 0;",
+    "}",
+    "quick-search-textbox:not([advanced-search-open]):has(+ #wv-filter-tb-button) #advanced-search-indicator { display: none; }",
+    "quick-search-textbox:not([advanced-search-open]):has(+ #wv-filter-tb-button) :is(#search-wrapper, search-textbox) {",
+    "  flex: 1 1 auto; min-width: 0;",
+    "}",
     // Inline-flex wrapper so multiple sidebar/right-pane icons (comment +
     // relations + ...) sit side-by-side rather than stacking vertically
     // when the host slot is block-level (e.g. Zotero's reader
@@ -652,10 +835,22 @@ export const PLUGIN_CSS = [
     // less than the floor while the cell holds -- over-constrained row,
     // every other column squeezed (real-drag trace, 2026-09-16). 50 + 16 =
     // 66. Change one, change the other.
-    "#item-tree-main-default .virtualized-table-header > .cell:first-child,",
+    //
+    // `:where()`, specificity 0: the floor YIELDS to a width Zotero sets
+    // itself. A static-width column (Year) and a fixed-width one are sized by
+    // `flex: 0 0; min-width = max-width = <width> !important` in their own
+    // column rule (`.year-<key>`, one class; virtualized-table.jsx
+    // Columns#onResize). With an id in the selector this floor out-ranked
+    // it, and a first Year column stayed at 66 px whatever a drag asked:
+    // Title gave up the width and the drag's end stored 66 (issue #81,
+    // Weavero 1.3.3). Such a column keeps the floor through its model twin
+    // above (a drag stops at 66). A flexible column's rule sets only
+    // flex-basis, and this important floor still beats Zotero's plain
+    // `.cell { min-width: 30px }`. Guard: test/items-first-static-column.spec.js.
+    ":where(#item-tree-main-default .virtualized-table-header > .cell:first-child,",
     "#item-tree-main-default .row > .cell.first-column,",
     "#item-tree-main .virtualized-table-header > .cell:first-child,",
-    "#item-tree-main .row > .cell.first-column {",
+    "#item-tree-main .row > .cell.first-column) {",
     "  min-width: 66px !important;",
     "}",
     // Items-list custom column header icons. iconPath plugs the
@@ -958,16 +1153,27 @@ export const PLUGIN_CSS = [
     "  color: currentColor; opacity: 0.45;",
     "  margin: 0 2px;",
     "}",
-    // Two numbers: no dead gap between the links. Each link's padding
-    // reaches under the "|" (0.2em covers half a bar in Segoe UI and
-    // DejaVu Sans alike), the bar's negative margins keep every glyph where
-    // it was, and the bar lets the pointer through. The hand and the click
-    // then run without a break across a cut cell's "1…" (MJT 2026-10-23:
-    // "The hand appears on the number and on the right side of the
-    // ellipsis, but not in between"). No :has() -- Zotero 7 is Firefox 115.
-    ".wv-tags-count-pair > .wv-tags-count-manual { padding-right: calc(2px + 0.2em); }",
-    ".wv-tags-count-pair > .wv-tags-count-auto { padding-left: calc(2px + 0.2em); }",
-    ".wv-tags-count-pair > .wv-tags-count-sep { margin: 0 -0.2em; pointer-events: none; }",
+    // Two numbers: no dead gap between the links, WHATEVER THE FONT. The
+    // cell's bar is drawn inside the automatic number's own box (its
+    // ::before, the same glyph where the "|" element stood: 2 px after the
+    // manual number, 2 px before the automatic one; 0.85 x 0.53 = the
+    // element's 0.45 opacity), so the two links' boxes are neighbours on the
+    // line and meet by construction, neither over the other's digits. The
+    // hand and the click then run without a break across a cut cell's "1…"
+    // (MJT 2026-10-23: "The hand appears on the number and on the right
+    // side of the ellipsis, but not in between"). The "|" element stays in
+    // the cell, not drawn: the cell's text and its tooltip (count-popups.ts
+    // tipRender copies the children) read it. An inline-block, so the
+    // link's hover underline stops at the number.
+    // NEVER a reach in em under the bar again: until 1.3.0-dev.118 each link
+    // reached 0.2em under a bar taken to be at most 0.4em wide (Segoe UI
+    // 0.24em, DejaVu Sans 0.34em); under a font with a 0.55-em bar (the
+    // Linux headless runner's sans-serif) 2 px in the middle had no hand and
+    // a click there selected the row (count-popups.spec.js "the hand runs
+    // without a break", [13], 2026-12-02). No :has() -- Zotero 7 is Firefox 115.
+    ".wv-tags-count-pair > .wv-tags-count-manual { padding-inline-end: 2px; }",
+    ".wv-tags-count-pair > .wv-tags-count-sep { display: none; }",
+    ".wv-tags-count-pair > .wv-tags-count-auto::before { content: '|'; display: inline-block; margin-inline-end: 2px; opacity: 0.53; }",
     // Column-header icons need three things to render properly:
     //   1. `-moz-context-properties: fill, fill-opacity, stroke,
     //      stroke-opacity` so the SVG's `context-fill` /
@@ -1006,10 +1212,13 @@ export const PLUGIN_CSS = [
     "  -moz-context-properties: fill, fill-opacity;",
     "  fill: var(--fill-secondary);",
     "}",
-    // Backlinks (issue #60): neutral like Annotations. Every icon column
-    // needs a rule here or its header paints black (invisible on the dark
-    // theme: shipped so in 0.22.3-dev.4..11, MJT 2026-10-22). Not an accent:
-    // the Zotero-link brown and Related's wood are one colour on dark.
+    // Backlinks (issue #60): neutral like Annotations. Every CONTEXT-FILL
+    // icon column needs a rule here or its header paints black (invisible on
+    // the dark theme: shipped so in 0.22.3-dev.4..11, MJT 2026-10-22). Not an
+    // accent: the Zotero-link brown and Related's wood are one colour on dark.
+    // A fixed-colour icon needs none -- a fill rule is inert on it: the feeds'
+    // In Library column draws the library icon in My Library's blue, as
+    // Zotero's own is in both themes (feeds.ts; 2026-11-24).
     // Guard: test/column-header-icons.spec.js.
     ".virtualized-table-header .cell[class*=\"weaveroBacklinks\"] .icon-bg {",
     "  fill: var(--fill-secondary); stroke: var(--fill-secondary);",
@@ -1641,7 +1850,9 @@ export const PLUGIN_CSS = [
     //   coloured (non-emoji) → bold + a small coloured dot before
     //   the name; coloured emoji → bold (the emoji is the visual);
     //   plain → no styling. Dot color comes from `--wv-tag-color`
-    //   set inline by the tag mode's `styleButton` hook.
+    //   set inline by the tag mode's `styleButton` hook -- a synced
+    //   tag colour, so it is read by `background-color` alone (a
+    //   `background` shorthand would also take an image).
     ".wv-filter-opt.wv-filter-tag-colored {",
     "  font-weight: 600;",
     "}",
@@ -1651,7 +1862,7 @@ export const PLUGIN_CSS = [
     "  width: 8px; height: 8px;",
     "  margin-right: 4px;",
     "  border-radius: 50%;",
-    "  background: var(--wv-tag-color, currentColor);",
+    "  background-color: var(--wv-tag-color, currentColor);",
     "  border: 1px solid rgba(127,127,127,0.3);",
     "  vertical-align: -1px;",
     "  flex: 0 0 auto;",
@@ -2344,6 +2555,21 @@ export const PLUGIN_CSS = [
     "  margin: 0 !important;",
     "  font-weight: 600;",
     "}",
+    // The item type's icon in front of the title (tabs.ts _wvTabTooltipTitleEl):
+    // inline on the first line, a wrapped title hanging under its text. The
+    // native `.tooltip-label` has no padding (measured 2026-11-24, Zotero 10.0.8
+    // and 11.0-beta.5: flow-root, padding and margin 0). Only the box is sized:
+    // Zotero's `.icon-item-type` rules draw the image, themed.
+    "#wv-tab-library-tooltip .wv-tab-tooltip-typed {",
+    "  padding-inline-start: 20px;",
+    "  text-indent: -20px;",
+    "}",
+    "#wv-tab-library-tooltip .wv-tab-tooltip-type {",
+    "  width: 16px;",
+    "  height: 16px;",
+    "  margin-inline-end: 4px;",
+    "  text-indent: 0;",
+    "}",
     // File-type popup: small floating row of icon buttons under the
     // funnel. Mounts inside the tabs-menu panel so clicks on it
     // don't dismiss the parent <panel>. Matches the items-tree
@@ -2596,6 +2822,15 @@ export const PLUGIN_CSS = [
     // `_wvWireCollectionsSearchToggle`): its wrapper dissolves
     // (display: contents) so the button keeps its place at the end of row 1
     // while the box alone wraps to the second line.
+    // Every library tab's (zotero#6035): the ids here are rewritten to reach
+    // the suffixed ids of a further library tab (lib/style.ts wvViewIdsCss),
+    // and the magnifier is matched as Zotero's own scss matches it too,
+    // `:is(#id, .class)` (same specificity; Zotero 10 has the id alone).
+    // Until 2026-12-05 its id was not one of the rewritten ones, and in a
+    // second library tab the magnifier went with Zotero's inline hide: the
+    // Tabs layout's row 2 lost its search button while the box was open
+    // (guard test/left-tabs-rows.spec.js, "a library tab after the window's
+    // first").
     "#zotero-toolbar-collection-tree:has(#zotero-collections-search.visible) {",
     "  height: auto !important; min-height: 41px !important;",
     "}",
@@ -2605,7 +2840,7 @@ export const PLUGIN_CSS = [
     "#zotero-collections-toolbar:has(#zotero-collections-search.visible) > div {",
     "  display: contents !important;",
     "}",
-    "#zotero-collections-toolbar:has(#zotero-collections-search.visible) #zotero-tb-collections-search {",
+    "#zotero-collections-toolbar:has(#zotero-collections-search.visible) :is(#zotero-tb-collections-search, .zotero-tb-collections-search) {",
     "  display: flex !important;",
     "}",
     "#zotero-collections-search.visible {",
@@ -2634,13 +2869,19 @@ export const PLUGIN_CSS = [
     // showed the resize cursor, and a drag opened the pane a few px wide
     // (with "stops at minimum width" the splitter has no collapse to snap
     // to) -- MJT 2026-10-05. The button is the way back.
-    "#zotero-collections-splitter[state=\"collapsed\"][wv-thin] {",
+    // Keyed on the PANE being collapsed too, not the splitter's `state` alone:
+    // Zutilo's "sticky" toggle shows the pane again and leaves the splitter at
+    // state="collapsed" (its 10 px draggable divider), and these rules made
+    // that splitter 1 px with no pointer -- an open pane nobody could resize
+    // (Zutilo x Weavero check, 2026-11-15). `collapsed` is "" on Zotero 11 and
+    // "true" on 10.
+    "#zotero-collections-pane:is([collapsed=\"\"], [collapsed=\"true\"]) + #zotero-collections-splitter[state=\"collapsed\"][wv-thin] {",
     "  --draggable-size: 1px !important;",
     "}",
     // Pointer-less only while "stops at minimum width" has taken the
     // collapse away (data-wv-collapse): with that setting off, Zotero's
     // snap is back and the strip drags the pane open again.
-    "#zotero-collections-splitter[state=\"collapsed\"][wv-thin][data-wv-collapse] {",
+    "#zotero-collections-pane:is([collapsed=\"\"], [collapsed=\"true\"]) + #zotero-collections-splitter[state=\"collapsed\"][wv-thin][data-wv-collapse] {",
     "  pointer-events: none !important;",
     "}",
     // The OPEN splitter with "stops at minimum width" on: Zotero's
@@ -2699,7 +2940,9 @@ export const PLUGIN_CSS = [
     // showed the resize cursor and did nothing on a drag once "stops at
     // minimum width" had taken their collapse away (data-wv-collapse marks
     // that). Zotero's sidenav toggle reopens both -- MJT 2026-10-05.
-    "#zotero-items-splitter[state=\"collapsed\"][data-wv-collapse],",
+    // The item pane's only while the pane really is collapsed (the sticky
+    // toggle case above, on the right).
+    "#zotero-items-splitter[state=\"collapsed\"][data-wv-collapse]:has(+ #zotero-item-pane:is([collapsed=\"\"], [collapsed=\"true\"])),",
     "#zotero-context-splitter[state=\"collapsed\"][data-wv-collapse],",
     "#zotero-context-splitter-stacked[state=\"collapsed\"][data-wv-collapse] {",
     "  pointer-events: none !important;",
@@ -2721,3 +2964,66 @@ export const PLUGIN_CSS = [
     "  :root[chromehidden~=\"menubar\"] #toolbar-menubar { display: block; }",
     "}",
 ].join("\n");
+
+// ===========================================================================
+// THE JUMP MARK: the mark on what a click on a citation or a reference
+// shows (MJT 2026-12-04, "blue both ways, 5 s both ways"). One look in both
+// directions, Zotero's own: a click on a citation in the text lands on the
+// reference under the reader's mark (pdf-view.js _navigate ->
+// _highlightPosition), and Weavero's marks of the way back -- the place a
+// reference is cited on, a reference shown from the item pane (refs.ts
+// _wvRefsEntryMark), and the pictures of them beside the pane and in the
+// link preview (cite-preview.ts, preview-highlight.ts) -- are drawn the way
+// that mark is: the reader's SELECTION_COLOR (reader src/common/defines.js)
+// through page.js _pushHighlightedPosition -> _pushHighlight, 40 % multiply
+// on a light page, 30 % plus-lighter on a dark one ('lighter' on a canvas,
+// the same additive blend: page.js's own note on its canvas past). Until
+// 2026-12-04 the way back was Zotero's preview red at 25 % for 5 s and the
+// way there Zotero's blue for 2 s ("Any reason to show the in-text citation
+// highlight pink, while the highlight on the way back is blue?").
+// ===========================================================================
+export const WV_JUMP_MARK_COLOR = "#71ADFD";
+export interface WvJumpMarkLook { opacity: number; blend: string; canvasOp: GlobalCompositeOperation }
+export const WV_JUMP_MARK_LIGHT: WvJumpMarkLook = { opacity: 0.4, blend: "multiply", canvasOp: "multiply" };
+export const WV_JUMP_MARK_DARK: WvJumpMarkLook = { opacity: 0.3, blend: "plus-lighter", canvasOp: "lighter" };
+/** How long a jump mark stays, Zotero's own included: its 2 s are made 5 by
+ *  the view's resettable highlight (reader.ts _wvEnsureResettableHighlight). */
+export const WV_JUMP_MARK_MS = 5000;
+/** The look for a PDF view's page theme: `scheme` is the WAIVED view's
+ *  `_themeColorScheme` (pdf-view.js, from the colours of the reader's
+ *  appearance -- "dark" for a dark page in a light UI too), as page.js reads it. */
+export function wvJumpMarkLook(scheme: unknown): WvJumpMarkLook {
+    return scheme === "dark" ? WV_JUMP_MARK_DARK : WV_JUMP_MARK_LIGHT;
+}
+/** A PDF view's marked position (`_highlightedPosition`) as a string: page and
+ *  rects. The two clear timers of a jump mark (reader-panels.ts
+ *  _wvOutlineHighlightInPlace, reader.ts _wvEnsureResettableHighlight) clear only
+ *  the mark they drew -- compared by value, not identity: the same position
+ *  read through a waived and a plain wrapper is not `===`. "" for none. */
+export function wvJumpMarkSig(pos: unknown): string {
+    try {
+        if (!pos || typeof pos !== "object") return "";
+        const p = pos as { pageIndex?: unknown; rects?: unknown };
+        const rects = Array.isArray(p.rects) || (p.rects && typeof (p.rects as { length?: unknown }).length === "number")
+            ? Array.from(p.rects as ArrayLike<ArrayLike<number>>, (r) => Array.from(r, (v) => Number(v)))
+            : [];
+        return JSON.stringify([Number(p.pageIndex), rects]);
+    }
+    catch (e) {
+        return "";
+    }
+}
+/** The pages a marked position draws on: its page, and the next one when it
+ *  carries `nextPageRects` (reader page.js `_positionAffectsPage`). [] for none. */
+export function wvJumpMarkPages(pos: unknown): number[] {
+    try {
+        if (!pos || typeof pos !== "object") return [];
+        const p = pos as { pageIndex?: unknown; nextPageRects?: unknown };
+        const i = Number(p.pageIndex);
+        if (!Number.isInteger(i)) return [];
+        return p.nextPageRects ? [i, i + 1] : [i];
+    }
+    catch (e) {
+        return [];
+    }
+}

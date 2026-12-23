@@ -13,6 +13,11 @@
 let activeHooks = null;
 
 function install() {}
+// Removes NOTHING, on purpose (MJT 2026-12-03, code review upgrade-4): <data dir>/weavero/
+// holds the user's own data next to the built caches -- bookmarks, edited outlines, tab
+// groups and sessions, Researchers, the Feeds settings -- and an uninstall is also the
+// first step of many reinstalls. The built data is removed with Settings -> Remove Built
+// Data, available whatever the switches (docs/references.md, "Removing the built data").
 function uninstall() {}
 
 async function startup({ id, version, rootURI }, reason) {
@@ -28,9 +33,22 @@ async function startup({ id, version, rootURI }, reason) {
         // path (e.g. during dev) actually picks up the new bundled
         // index.js. Without this the bytecode cache happily serves
         // the previous content from the same URL — silent regression.
+        // `allowUnsafeURL: true`: Firefox 153 (Zotero 11) refuses jar:file: and
+        // file: scripts without it (bug 1974213); Zotero allows them for now
+        // through security.allow_unsafe_subscript_loads, a pref it means to
+        // switch off ("Zotero 11 for Developers", 2026-11-27). Without the
+        // option Weavero would then load nothing, silently (only this catch's
+        // debug line). Older Zotero builds ignore the unknown option.
+        // No `target`: index.js must stay in this bootstrap global
+        // (zzz-disable-leftovers.spec.js).
+        // The load's wall time (parse, compile and the bundle's top level), for init's timing
+        // log beside the previous instance's destroy (part D of the reload work, MJT 2026-12-07).
+        const loadT0 = Date.now();
+        /** @type {any} */ (Zotero)._wvBundleLoadT0 = loadT0;
         Services.scriptloader.loadSubScriptWithOptions(
             rootURI + "index.js",
-            { ignoreCache: true });
+            { ignoreCache: true, allowUnsafeURL: true });
+        /** @type {any} */ (Zotero)._wvBundleLoadMs = Date.now() - loadT0;
     } catch (e) {
         Zotero.debug("[Weavero] failed to load index.js: " + e);
         return;
@@ -73,3 +91,22 @@ function onMainWindowUnload({ window }) {
         activeHooks.onMainWindowUnload(window);
     }
 }
+
+// Zotero 11.0-beta.7+ (zotero#6101): a library view has loaded / goes (a library
+// tab closing, or its window). Optional for Zotero (plugins.js OPTIONAL_METHODS).
+// Zotero finds a hook as a property of this scope (plugins.js _callMethod,
+// `scope[method]`), which a top-level function declaration also is; set as
+// properties, these two are not "declared but never used" to the linter.
+globalThis.onLibraryViewLoad = function ({ window, libraryView }) {
+    if (Zotero.Weavero && Zotero.Weavero.hooks
+            && Zotero.Weavero.hooks.onLibraryViewLoad) {
+        Zotero.Weavero.hooks.onLibraryViewLoad(window, libraryView);
+    }
+};
+
+globalThis.onLibraryViewUnload = function ({ window, libraryView }) {
+    if (Zotero.Weavero && Zotero.Weavero.hooks
+            && Zotero.Weavero.hooks.onLibraryViewUnload) {
+        Zotero.Weavero.hooks.onLibraryViewUnload(window, libraryView);
+    }
+};

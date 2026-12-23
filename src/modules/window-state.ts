@@ -15,7 +15,7 @@
 // Guards: test/window-transfer.spec.js, and the real update (an older Zotero's
 // profile started on the new build) in the z6035 live check.
 
-import { wvIsLibraryTabID, wvLibraryViews, wvMainWins, wvNativeWindows, wvPaneOpenSettingNames, wvPaneSizesRead, wvPaneSizesWrite, wvPlanWindowTransfer, wvTransferItemIDs, wvWinType, WV_WINDOW_STATE_PREF } from "../lib/windows";
+import { wvIsLibraryTabID, wvLibraryViews, wvMainWins, wvLibraryViewHooks, wvNativeWindows, wvPaneOpenSettingNames, wvPaneSizesRead, wvPaneSizesWrite, wvPlanWindowTransfer, wvTransferItemIDs, wvWinType, WV_WINDOW_STATE_PREF } from "../lib/windows";
 import { wvSleep } from "../lib/timers";
 import { wvUnwrap, wvWrap } from "../lib/wrap";
 
@@ -39,6 +39,13 @@ class _WindowStateMixin {
         const st: any = {};
         const hidden = p._wvHidCapture(w);
         if (hidden) st.hiddenColl = hidden;
+        const sf = p._wvSfCapture ? p._wvSfCapture(w) : undefined;
+        if (sf) st.sfOpen = sf;
+        const bp = p._wvBmpCapture ? p._wvBmpCapture(w) : undefined;
+        if (bp) st.bmPane = bp;
+        // Its collections funnel, when it departs from the default (coll-funnel.ts).
+        const cf = p._wvCfCapture ? p._wvCfCapture(w) : undefined;
+        if (cf) st.collFunnel = cf;
         const title = p._wvWindowCustomTitle(w);
         if (title) st.title = title;
         const tagsAuto = p._wvTagsAutoCapture(w);
@@ -244,6 +251,9 @@ class _WindowStateMixin {
                 }
                 // The tree may not exist yet: _wvHidApply refreshes it when it comes.
                 if (st.hiddenColl) await p._wvHidRestore(w, st.hiddenColl);
+                if (st.sfOpen && p._wvSfRestore) p._wvSfRestore(w, st.sfOpen);
+                if (st.bmPane && p._wvBmpRestore) p._wvBmpRestore(w, st.bmPane);
+                if (st.collFunnel && p._wvCfRestore) await p._wvCfRestore(w, st.collFunnel);
             }
         }
         catch (e) { Zotero.debug("[Weavero] _wvWinStateApply err: " + e); }
@@ -252,12 +262,14 @@ class _WindowStateMixin {
         }
     }
 
-    /** Every main window, the ones with no library view too: Zotero's
+    /** Every main window, the ones with no library view too. On betas 4-6 Zotero's
      *  onMainWindowLoad fires only when a library view loads, so a torn-off reader
      *  stayed plain Zotero (hidden title row and nothing more, its window buttons
      *  on top of the tab bar's: MJT 2026-11-07), and the wiring table runs here for
      *  it, as a plugin reload does. The entries needing the views wait for the
-     *  onMainWindowLoad of a library tab opened there. Called from the early
+     *  onMainWindowLoad of a library tab opened there. On 11.0-beta.7+ the hook comes
+     *  for every window, and its unload hook too (zotero#6101): wiring it here as well
+     *  ran the load pass, and the teardown, twice (2026-12-03). Called from the early
      *  window listener, so twice for a window opened while Weavero runs. */
     _wvWinStateOpened(w: any) {
         if (!wvNativeWindows() || wvWinType(w) !== "navigator:browser") return;
@@ -271,7 +283,12 @@ class _WindowStateMixin {
         Promise.resolve(zp.loadedPromise).then(() => {
             const lp = live();
             if (!lp || w.closed) return;
-            if (!zp.libraryView) lp._wvWireMainWindow(w, "load");
+            if (!zp.libraryView && !wvLibraryViewHooks()) {
+                lp._wvWireMainWindow(w, "load");
+                // Zotero sends no onMainWindowUnload for it: its own close
+                // tears it down (index.ts _wvWatchMainWindowClose).
+                lp._wvWatchMainWindowClose(w);
+            }
             return lp._wvWinStateApply(w);
         }).catch((e: any) => Zotero.debug("[Weavero] _wvWinStateOpened err: " + e));
     }
@@ -352,8 +369,9 @@ class _WindowStateMixin {
 
     /** Pour a saved window into one that is open: its missing tabs, selection,
      *  geometry and own state. Its columns and pane settings take at the next
-     *  start, like any window setting. Returns the tabs added. */
-    async _wvWindowsFill(w: any, fill: any) {
+     *  start, like any window setting. Returns the tabs added. `opts.open`: not
+     *  at startup, the window has been in use (reader.ts _wvApplyWindowGeom). */
+    async _wvWindowsFill(w: any, fill: any, opts?: { open?: boolean }) {
         const p: any = this;
         const Z = w.Zotero_Tabs, zp = w.ZoteroPane;
         const added = await p._wvReaddDroppedTabs(Z, fill.tabs, { tag: "transfer" });
@@ -361,7 +379,7 @@ class _WindowStateMixin {
             const t = Z._tabs.find((x: any) => x.data && x.data.itemID === fill.selectID);
             if (t) Z.select(t.id);
         }
-        if (fill.geom) p._wvApplyWindowGeom(w, fill.geom);
+        if (fill.geom) p._wvApplyWindowGeom(w, fill.geom, opts);
         for (const [name, value] of Object.entries((fill.settings && fill.settings.prefs) || {})) zp.setWindowSetting(name, value);
         for (const [id, prefs] of Object.entries((fill.settings && fill.settings.itemTreeColumns) || {})) zp.setItemTreeColumnPrefs(id, prefs);
         const st = fill.state;
@@ -370,6 +388,9 @@ class _WindowStateMixin {
         if (st.title && w._wvWindowTitle == null) p._wvWindowSetCustomTitle(w, st.title);
         if (typeof st.tagsAuto === "boolean") p._wvTagsAutoSet(w, st.tagsAuto, { save: false });
         if (st.hiddenColl) await p._wvHidRestore(w, st.hiddenColl);
+        if (st.sfOpen && p._wvSfRestore) p._wvSfRestore(w, st.sfOpen);
+        if (st.bmPane && p._wvBmpRestore) p._wvBmpRestore(w, st.bmPane);
+        if (st.collFunnel && p._wvCfRestore) await p._wvCfRestore(w, st.collFunnel);
         if (fill.collection) {
             if (zp.collectionsView) {
                 try { await zp.collectionsView.selectByID(fill.collection); } catch (e) {}
@@ -414,8 +435,8 @@ class _WindowStateMixin {
     /** Open what `doc` (windows.json) holds as Zotero's own windows: the first
      *  window's tabs in the window that is there, each other window in the one
      *  Zotero reopened for it or through Zotero's own restore. Returns
-     *  `{ added, opened }`. */
-    async _wvWindowsTransfer(doc: any, opts?: { focus?: boolean }) {
+     *  `{ added, opened }`. `opts.open`: see _wvWindowsFill. */
+    async _wvWindowsTransfer(doc: any, opts?: { focus?: boolean; open?: boolean }) {
         const p: any = this;
         const wins = wvMainWins();
         const first: any = wins[0];
@@ -436,8 +457,8 @@ class _WindowStateMixin {
             newId: () => Zotero.Utilities.randomString(8),
             spare: others.length,
         });
-        let added = await this._wvWindowsFill(first, plan.first);
-        for (let i = 0; i < plan.fills.length; i++) added += await this._wvWindowsFill(others[i], plan.fills[i]);
+        let added = await this._wvWindowsFill(first, plan.first, opts);
+        for (let i = 0; i < plan.fills.length; i++) added += await this._wvWindowsFill(others[i], plan.fills[i], opts);
         // In saved order, the focused one last and so on top, as Zotero does.
         const opened: any[] = plan.windows.map((sessionState: any) => Zotero.openMainWindow({ sessionState }));
         await this._wvWindowsOpened(opened);

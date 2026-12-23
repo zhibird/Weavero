@@ -20,13 +20,31 @@ describe("Weavero — lookup engine icons survive a moved data directory (WV-TEM
     const engine = () => LM.getEngines().find((e) => /^file:/.test(String(e.icon || "")));
     /** Set the icon, wait until Zotero has written engines.json (a 0-ms
      *  timer), then make Zotero read the file back as at startup. */
-    const storeAndReload = async (url) => {
-        engine().icon = url;
-        for (let i = 0; i < 60; i++) {
-            const s = String(await Zotero.File.getContentsAsync(jsonFile));
-            if (s.includes(url)) break;
+    // A budget of healthy time, not a count of polls: under load the count ran out before the
+    // write landed, the give-up went unseen, and LM.init() read the previous test's icon back
+    // (macOS CI, 2026-12-14: one try of 8.6 s, then a string mismatch).
+    // `nudge`: Zotero writes only on a CHANGED value, and a change made while
+    // its previous write is still in flight is dropped (locateManager.js,
+    // _serializeLocateEngines: `if(_timer) return`, the timer cleared only
+    // after the write). Once dropped, setting the same value again writes
+    // nothing, so every retry failed alike (macOS CI, Zotero beta,
+    // 2026-12-14, 3 of 3). The fixture re-arms Zotero's own write by a
+    // passing change and back; a test's own read-back (the repair) never
+    // nudges.
+    const written = async (url, nudge) => {
+        const b = wvT.budget(5000);
+        for (let i = 1; ; i++) {
+            let s = "";
+            try { s = String(await Zotero.File.getContentsAsync(jsonFile)); } catch (e) {}
+            if (s.includes(url)) return true;
+            if (b.over()) return false;
+            if (nudge && i % 10 === 0) { const e = engine(); e.icon = url + "#wv-rewrite"; e.icon = url; }
             await wvT.sleep(50);
         }
+    };
+    const storeAndReload = async (url) => {
+        engine().icon = url;
+        assert.isTrue(await written(url, true), "engines.json holds the icon set (Zotero's write landed)");
         await LM.init();
     };
 
@@ -65,9 +83,15 @@ describe("Weavero — lookup engine icons survive a moved data directory (WV-TEM
         const fixed = PathUtils.toFileURI(PathUtils.join(locateDir, fileName));
         assert.strictEqual(engine().icon, fixed);
         assert.isTrue(await exists(engine().icon), "the icon loads again");
-        // Written back, so the repair holds without Weavero.
+        // Written back, so the repair holds without Weavero. Zotero writes
+        // engines.json on a timer after the icon changes: read back only once
+        // it is written, as storeAndReload does -- after an immediate
+        // LM.init() the icon was another path once on CI (Ubuntu, Zotero beta,
+        // 1.2.0 gate run 44514526443; the message cut both paths at the same
+        // prefix, as the dead path's would be).
+        assert.isTrue(await written(fixed), "engines.json carries the repaired path");
         await LM.init();
-        assert.strictEqual(engine().icon, fixed, "engines.json carries the repaired path");
+        assert.strictEqual(engine().icon, fixed, "and Zotero reads it back from there");
     });
 
     it("an icon with no copy in the current folder is downloaded again from its source", async function () {

@@ -39,6 +39,7 @@ import { wvLivePlugin } from "../lib/live";
 import { wvInjectStyle, wvRemoveStyle } from "../lib/style";
 import { wvStr } from "../lib/l10n";
 import { wvSvgEl } from "../lib/svg";
+import { wvMenuImage } from "../lib/menu";
 
 declare const Zotero: any;
 
@@ -242,15 +243,44 @@ class _ToolbarOverflowMixin {
             const more = idoc.getElementById(MORE_ID);
             if (!g || !more) return;
             this._wvTbOverflowPlaceMore(idoc);
-            // Everything back, then measure (one write, one read, then the writes).
-            for (const el of Array.from(g.tb.querySelectorAll("[" + HIDE + "]")) as any[]) el.removeAttribute(HIDE);
-            more.hidden = true;
-            if (this._wvTbOverflowFits(idoc)) return;
-            more.hidden = false;
-            for (const el of this._wvTbOverflowOrder(idoc)) {
-                el.setAttribute(HIDE, "");
-                this._wvTbOverflowDividers(idoc);
-                if (this._wvTbOverflowFits(idoc)) break;
+            // The answer is the shortest head of the collapse order that fits: hiding
+            // more never makes the toolbar fit less. A pass starts from the head hidden
+            // now and moves one control at a time, up while it does not fit, down while
+            // one fewer still fits -- two reads when nothing changed, where starting
+            // from everything shown laid the reader's page out once per hidden control,
+            // on every pass (3 per PDF opened, and every step of a resize; 2026-11-21
+            // profile: ~25 ms before page 1). A hidden control that is not part of that
+            // head (a control added before it) starts from everything shown.
+            const order = this._wvTbOverflowOrder(idoc);
+            let k = 0;
+            while (k < order.length && order[k].hasAttribute(HIDE)) k++;
+            const head = new Set(order.slice(0, k));
+            const extra = (Array.from(g.tb.querySelectorAll("[" + HIDE + "]")) as any[]).some((el: any) =>
+                !head.has(el) && kindOf(el) !== "divider" && !el.classList.contains("custom-sections"));
+            if (extra) k = 0;
+            const setK = (n: number) => {
+                for (let i = 0; i < order.length; i++) {
+                    const on = i < n;
+                    if (on !== order[i].hasAttribute(HIDE)) { if (on) order[i].setAttribute(HIDE, ""); else order[i].removeAttribute(HIDE); }
+                }
+                if (extra || n === 0) for (const el of Array.from(g.tb.querySelectorAll("[" + HIDE + "]")) as any[]) { if (n === 0 || !order.includes(el)) el.removeAttribute(HIDE); }
+                more.hidden = n === 0;
+                if (n > 0) this._wvTbOverflowDividers(idoc);
+            };
+            setK(k);
+            if (this._wvTbOverflowFits(idoc)) {
+                while (k > 0) {
+                    setK(k - 1);
+                    if (!this._wvTbOverflowFits(idoc)) { setK(k); break; }
+                    k--;
+                }
+            }
+            else {
+                while (k < order.length) {
+                    k++;
+                    setK(k);
+                    if (this._wvTbOverflowFits(idoc)) break;
+                }
             }
         } catch (e) { Zotero.debug("[Weavero] _wvTbOverflowApply err: " + e); }
     }
@@ -305,7 +335,7 @@ class _ToolbarOverflowMixin {
     /** One entry: the control's own label (its title, already localized by the
      *  reader) and icon, checked when the control is on (the active tool), disabled
      *  when it is. */
-    _wvTbOverflowItem(win: any, reader: any, idoc: any, el: any): any {
+    _wvTbOverflowItem(win: any, _reader: any, idoc: any, el: any): any {
         const doc = win.document;
         const mi = doc.createXULElement("menuitem");
         const label = (el.getAttribute("title") || el.getAttribute("aria-label") || (el.textContent || "").trim() || el.id || "").trim();
@@ -323,7 +353,7 @@ class _ToolbarOverflowMixin {
         if (uri) {
             // Zotero 11's menus draw --menuitem-icon (menu.css); 10's list-style-image.
             mi.classList.add("menuitem-iconic");
-            mi.setAttribute("image", uri);
+            wvMenuImage(mi, uri);
             mi.style.setProperty("--menuitem-icon", 'url("' + uri + '")');
             mi.style.listStyleImage = 'url("' + uri + '")';
             mi.style.setProperty("-moz-context-properties", "fill, fill-opacity");
@@ -338,7 +368,6 @@ class _ToolbarOverflowMixin {
             try { if (pop && typeof pop.hidePopup === "function") pop.hidePopup(); } catch (e) {}
             win.setTimeout(() => { const lp = live(); if (lp && !lp._wvDestroyed) lp._wvTbOverflowPress(idoc, el); }, 0);
         });
-        void reader;
         return mi;
     }
 

@@ -7,7 +7,7 @@
 // of the pins while it is one, since 2026-11-11); the split survives a restart.
 describe("Weavero — split view: two tabs side by side", function () {
     this.timeout(150000);
-    let wv, win, doc, ZT, pdf1, pdf2, note, prevSplit;
+    let wv, win, doc, ZT, pdf1, pdf2, note, prevSplit, libWasPinned;
     const sleep = (ms) => new Promise(r => win.setTimeout(r, ms));
     const waitFor = async (fn, ms, what) => {
         const t0 = Date.now();
@@ -61,6 +61,14 @@ describe("Weavero — split view: two tabs side by side", function () {
         win = Zotero.getMainWindow(); doc = win.document; ZT = win.Zotero_Tabs;
         prevSplit = Zotero.Prefs.get("weavero.enableSplitView");
         Zotero.Prefs.set("weavero.enableSplitView", true);
+        // My Library starts unpinned, whatever ran before: a fresh Zotero 11 pins its library
+        // tab itself, and the cases are written for an unpinned one. On GitHub's macOS shard no
+        // earlier spec had unpinned it: the first split took its pin, Reverse then Separate gave
+        // that pin to the PDF, and the pinned My Library case and the restart case after it
+        // failed (1.3.0-beta.1 CI, 2026-11-28; as split-strip.spec.js). Given back in after().
+        const L0 = libTab();
+        libWasPinned = !!(L0 && wvT.lib().wvLibraryTabPinned(L0));
+        if (libWasPinned) { wv._wvSetLibraryTabPinned(win, L0.id, false); await sleep(300); }
         pdf1 = await wvT.createTestPDFItem("wv-split-1");
         pdf2 = await wvT.createTestPDFItem("wv-split-2");
         note = new Zotero.Item("note"); note.setNote("<p>wv split note</p>"); await note.saveTx();
@@ -72,7 +80,7 @@ describe("Weavero — split view: two tabs side by side", function () {
         if (!win) return;
         try { separateAll(); } catch (er) {}
         try { win._wvSelTabIDs = new Set(); } catch (er) {}
-        try { const L = libTab(); if (L && wvT.lib().wvLibraryTabPinned(L)) wv._wvSetLibraryTabPinned(win, L.id, false); } catch (er) {}
+        try { const L = libTab(); if (L && wvT.lib().wvLibraryTabPinned(L) !== !!libWasPinned) wv._wvSetLibraryTabPinned(win, L.id, !!libWasPinned); } catch (er) {}
         for (const it of [pdf1, pdf2, note]) { const t = it && tabOfItem(it); if (t) { try { ZT.close(t.id); } catch (er) {} } }
         await sleep(300);
         try { ZT.select(libTab().id); } catch (er) {}
@@ -81,10 +89,15 @@ describe("Weavero — split view: two tabs side by side", function () {
         try { Zotero.Prefs.clear("weavero.tabSplits"); } catch (er) {}
     });
 
-    it("Open PDF in Split View, after Zotero's Open PDF in New Window: the library and the PDF side by side, the PDF selected", async function () {
+    // MJT 2026-11-20: "Open in split view should be before the open in new window".
+    it("Open PDF in Split View, between Zotero's Open PDF and Open PDF in New Window: the library and the PDF side by side, the PDF selected", async function () {
         const L = libTab();
         ZT.select(L.id); await sleep(300);
         const popup = doc.createXULElement("menupopup");
+        const zt = doc.createXULElement("menuitem");
+        zt.setAttribute("data-l10n-id", "item-menu-viewAttachment");
+        zt.setAttribute("data-l10n-args", JSON.stringify({ attachmentType: "pdf", numAttachments: 1 }));
+        popup.appendChild(zt);
         const z = doc.createXULElement("menuitem");
         z.setAttribute("data-l10n-id", "item-menu-viewAttachment");
         z.setAttribute("data-l10n-args", JSON.stringify({ attachmentType: "pdf", numAttachments: 1, openIn: "window" }));
@@ -97,7 +110,8 @@ describe("Weavero — split view: two tabs side by side", function () {
             const mi = doc.getElementById("wv-itemmenu-split");
             assert.ok(mi, "the entry");
             assert.strictEqual(mi.getAttribute("label"), "Open PDF in Split View");
-            assert.strictEqual(z.nextSibling, mi, "right after Zotero's Open PDF in New Window");
+            assert.strictEqual(zt.nextSibling, mi, "right after Zotero's Open PDF");
+            assert.strictEqual(mi.nextSibling, z, "before Zotero's Open PDF in New Window");
             mi.dispatchEvent(new win.Event("command"));
         }
         finally { popup.remove(); }
@@ -276,6 +290,34 @@ describe("Weavero — split view: two tabs side by side", function () {
         finally { separateAll(); }
     });
 
+    it("the picker draws each tab's icon as the tab bar does: every layer of Zotero's icon, not one size for all", async function () {
+        // Zotero's tab icons are several background layers (the theme's icon at
+        // `contain`, the other variants preloaded at `0px auto`). One inline size
+        // for every layer drew the hidden white variant too: "Wrong icons", a white
+        // page with a red corner for every PDF (MJT 2026-11-15).
+        const t1 = tabOfItem(pdf1) || await openPDF(pdf1);
+        const t2 = tabOfItem(pdf2) || await openPDF(pdf2);
+        ZT.select(t1.id); await sleep(300);
+        wv._wvTabSplitAddPicker(win, t1.id);
+        const pk = await waitFor(() => doc.querySelector("#wv-tsplit-layer .wv-tsplit-picker"), 5000, "the picker");
+        try {
+            for (const id of [t2.id, libTab().id]) {
+                const tabIcon = doc.querySelector('#tab-bar-container .tab[data-id="' + id + '"] .tab-icon');
+                const rowIcon = pk.querySelector('.wv-tsplit-row[data-tab-id="' + id + '"] .wv-tsplit-icon');
+                assert.ok(tabIcon && rowIcon, "both icons for " + id);
+                const a = win.getComputedStyle(tabIcon), b = win.getComputedStyle(rowIcon);
+                for (const k of ["backgroundImage", "backgroundSize", "backgroundPosition", "backgroundRepeat"]) {
+                    assert.strictEqual(b[k], a[k], k + " of " + id);
+                }
+                assert.strictEqual(rowIcon.getBoundingClientRect().width, 16, "16px wide");
+            }
+        }
+        finally {
+            pk.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+            await sleep(300);
+        }
+    });
+
     it("Open Link in Split View from a note: the linked PDF beside the note, selected", async function () {
         await win.ZoteroPane.openNote(note.id, { openInWindow: false });
         const nt = await waitFor(() => tabOfItem(note), 15000, "the note tab");
@@ -304,19 +346,63 @@ describe("Weavero — split view: two tabs side by side", function () {
         const L = libTab();
         wv._wvSetLibraryTabPinned(win, L.id, true);
         await sleep(400);
-        assert.ok(wvT.lib().wvLibraryTabPinned(L), "fixture: My Library pinned");
-        ZT.select(L.id); await sleep(300);
-        await wv._wvTabSplitOpenItem(win, pdf1);
-        await sleep(600);
-        const s = splitOf(L.id);
-        assert.ok(s && s.right === tabOfItem(pdf1).id, "split with the pinned My Library: " + JSON.stringify(s));
-        assert.notOk(wvT.lib().wvLibraryTabPinned(L), "out of the pins while a side");
-        assert.ok(shown(L.id) && shown(tabOfItem(pdf1).id), "both shown");
-        wv._wvTabSplitSeparate(win, s.id);
-        await sleep(300);
-        assert.ok(wvT.lib().wvLibraryTabPinned(L), "pinned again after the split");
-        wv._wvSetLibraryTabPinned(win, L.id, false);
-        await sleep(300);
+        // The cleanup runs whatever fails: a split left behind, or My Library left pinned, was the
+        // next case's fixture (1.3.0-beta.1 CI, 2026-11-28: the restart case recorded this split).
+        try {
+            assert.ok(wvT.lib().wvLibraryTabPinned(L), "fixture: My Library pinned");
+            ZT.select(L.id); await sleep(300);
+            await wv._wvTabSplitOpenItem(win, pdf1);
+            await sleep(600);
+            const s = splitOf(L.id);
+            assert.ok(s && s.right === tabOfItem(pdf1).id, "split with the pinned My Library: " + JSON.stringify(s));
+            assert.notOk(wvT.lib().wvLibraryTabPinned(L), "out of the pins while a side");
+            assert.ok(shown(L.id) && shown(tabOfItem(pdf1).id), "both shown");
+            wv._wvTabSplitSeparate(win, s.id);
+            await sleep(300);
+            assert.ok(wvT.lib().wvLibraryTabPinned(L), "pinned again after the split");
+        }
+        finally {
+            try { separateAll(); } catch (er) {}
+            try { if (wvT.lib().wvLibraryTabPinned(L)) wv._wvSetLibraryTabPinned(win, L.id, false); } catch (er) {}
+            await sleep(300);
+        }
+    });
+
+    // Reverse Tabs carries a side's pin with it (1.3.0-beta.1 CI, 2026-11-28): the split records
+    // a pin by SIDE (tab-split.ts _wvTabSplitTakePins), and Reverse swapped the tabs but not that
+    // record, so Separate gave My Library's pin to the PDF -- on Zotero 11, which pins My Library
+    // itself, the default case.
+    it("a pinned My Library may be a side, reversed, then separated: the pin goes back to My Library, not to the PDF", async function () {
+        if (!wvT.nativeWindows()) this.skip();   // an older Zotero's library tab is fixed, never pinned
+        const L = libTab();
+        wv._wvSetLibraryTabPinned(win, L.id, true);
+        await sleep(400);
+        try {
+            assert.ok(wvT.lib().wvLibraryTabPinned(L), "fixture: My Library pinned");
+            ZT.select(L.id); await sleep(300);
+            await wv._wvTabSplitOpenItem(win, pdf1);
+            await sleep(600);
+            const t = tabOfItem(pdf1);
+            const s = splitOf(L.id);
+            assert.ok(s && s.left === L.id && s.right === t.id, "My Library left, the PDF right: " + JSON.stringify(s));
+            assert.notOk(wv._wvTabIsPinned(win, t), "fixture: the PDF not pinned");
+            wv._wvTabSplitReverse(win, s.id);
+            await sleep(400);
+            const r = splitOf(L.id);
+            assert.ok(r && r.left === t.id && r.right === L.id, "reversed: " + JSON.stringify(r));
+            assert.deepEqual((r.pins || []).map(p => p.side), ["right"], "the pin is My Library's, now on the right: " + JSON.stringify(r.pins));
+            wv._wvTabSplitSeparate(win, r.id);
+            await sleep(400);
+            assert.notOk(splitOf(L.id), "separated");
+            assert.ok(wvT.lib().wvLibraryTabPinned(L), "My Library pinned again");
+            assert.notOk(wv._wvTabIsPinned(win, tabOfItem(pdf1)), "the PDF not pinned");
+        }
+        finally {
+            try { separateAll(); } catch (er) {}
+            try { const t = tabOfItem(pdf1); if (t && wv._wvTabIsPinned(win, t)) wv._wvSetTabPinned(win, t, false); } catch (er) {}
+            try { if (wvT.lib().wvLibraryTabPinned(L)) wv._wvSetLibraryTabPinned(win, L.id, false); } catch (er) {}
+            await sleep(300);
+        }
     });
 
     it("a split comes back after a restart (its record re-forms it once both tabs are open)", async function () {
@@ -842,17 +928,23 @@ describe("Weavero — split view: two tabs side by side", function () {
     // Window" with Zotero's PDF icon, then "Open PDF in Split View" with none, its label
     // out of line: "Add icons for Open in Split View". Zotero picks that icon by the
     // attachment type (locateMenu.js ViewItem.className) and only where the menu shows
-    // icons; Zotero's tab menu (tabs.js _openMenu) and Firefox's split entries
-    // (main-popupset.inc.xhtml: context_moveTabToSplitView, the split-view menu) have
-    // none. Menu icons come from --menuitem-icon on Zotero 11, list-style-image before.
+    // icons. Then MJT 2026-11-18 on 1.1.1-dev.8, "Add an icon for the split view menus"
+    // (043c8428, lib/split-glyph.ts): every split entry of the tab menu and of the split's
+    // own menu carries Weavero's split glyph (two panes, the panes apart, two arrows),
+    // where Zotero's tab menu (tabs.js _openMenu) and Firefox's split entries have none.
+    // Menu icons come from --menuitem-icon on Zotero 11, list-style-image before.
     const iconOf = (el) => {
+        // The split's own menu sets its glyphs through the `image` attribute, which Zotero
+        // 11's menu.js maps onto the icon (src-ts-dom.md, "Menu icons on Zotero 11").
+        const img = el.getAttribute("image");
+        if (img && el.classList.contains("menuitem-iconic")) return img;
         const cs = win.getComputedStyle(el);
         const v = String(cs.getPropertyValue("--menuitem-icon") || "").trim();
         if (v && v !== "none" && v !== "initial" && v !== "normal") return v;
         const l = cs.listStyleImage;
         return l && l !== "none" ? l : "";
     };
-    it("17. every split entry has an icon where its neighbours have one: the items list's Zotero's own for the type, the tab menu and the split's menu none (light and dark)", async function () {
+    it("17. every split entry has an icon: the items list's Open entries the References menu's where-drawings with the file at the line's end, the tab menu's and the split's menu's Weavero's split glyphs (light and dark)", async function () {
         // macOS menus carry no icons: Zotero's own Open PDF entry has none there (macOS CI 2026-11-13).
         if (Zotero.isMac) this.skip();
         separateAll();
@@ -875,30 +967,42 @@ describe("Weavero — split view: two tabs side by side", function () {
                     const mi = await waitFor(() => doc.getElementById("wv-itemmenu-split"), 5000, "the split entry");
                     await sleep(300);
                     const nb = mi.previousElementSibling;
-                    assert.ok(nb && nb.getAttribute("data-l10n-id") === "item-menu-viewAttachment", theme + ": right after Zotero's Open entries: " + Array.from(menu.children).filter(x => !x.hidden).slice(0, 6).map(x => x.id || x.getAttribute("data-l10n-id") || x.localName).join(" | "));
+                    assert.ok(nb && nb.getAttribute("data-l10n-id") === "item-menu-viewAttachment", theme + ": right after Zotero's Open entry: " + Array.from(menu.children).filter(x => !x.hidden).slice(0, 6).map(x => x.id || x.getAttribute("data-l10n-id") || x.localName).join(" | "));
+                    // Before Zotero's Open … in New Window when the menu has one (MJT 2026-11-20).
+                    const winEntry = Array.from(menu.querySelectorAll(":scope > menuitem")).find(x => !x.hidden && x.getAttribute("data-l10n-id") === "item-menu-viewAttachment" && /"openIn"\s*:\s*"window"/.test(x.getAttribute("data-l10n-args") || ""));
+                    if (winEntry) assert.strictEqual(mi.nextElementSibling, winEntry, theme + ": before Zotero's Open in New Window");
                     assert.ok(iconOf(nb), theme + ": fixture: Zotero's Open PDF entry has its icon");
-                    assert.strictEqual(iconOf(mi), iconOf(nb), theme + ": the split entry has the same icon");
+                    // MJT 2026-11-22, "Make the right click open options in the items list
+                    // with consistent icons as in Refs" (tab-split.ts _wvItemsMenuOpenIcons):
+                    // where it opens on the left -- the References menu's tab / split view /
+                    // window drawings, one per place -- and the PDF at the line's end.
+                    const opens = [nb, mi].concat(winEntry ? [winEntry] : []);
+                    const icons = opens.map(iconOf);
+                    for (const [k, el] of opens.entries()) {
+                        const what = theme + ": " + (el.id || el.getAttribute("data-l10n-args"));
+                        assert.include(icons[k], "data:image/svg+xml", what + ": the References menu's drawing");
+                        const f = el.querySelector(":scope > .wv-itemmenu-file");
+                        assert.ok(f && f.getAttribute("data-type") === "pdf", what + ": the PDF at its line's end");
+                        assert.include(win.getComputedStyle(f).backgroundImage, "/" + theme + "/attachment-pdf.svg", what + ": Zotero's PDF icon, " + theme);
+                        // At the line's end: the entry's last child, in its right half (the
+                        // label box stretches across the line, so its edge says nothing).
+                        assert.strictEqual(el.lastElementChild, f, what + ": the entry's last part");
+                        const er = el.getBoundingClientRect(), fr = f.getBoundingClientRect();
+                        assert.isAbove(fr.left, er.left + er.width / 2, what + ": in the line's right half");
+                    }
+                    assert.strictEqual(new Set(icons).size, icons.length, theme + ": a different drawing per place (tab, split view, window)");
                     const lx = (el) => { const lab = el.querySelector(".menu-iconic-text, .menu-text, label"); return lab ? lab.getBoundingClientRect().left : NaN; };
                     assert.approximately(lx(mi), lx(nb), 0.5, theme + ": its label aligned with its neighbour's");
                 }
                 finally { try { menu.hidePopup(); } catch (er) {} await sleep(300); }
-                // The tab menu: one tab, two tabs, a split's tab. It mixes Zotero's
-                // iconless tab entries (tabs.js _openMenu: Show in Library, Duplicate,
-                // Close...) and Weavero's tab entries (Group Tab, Pin Tab) with
-                // Weavero's file entries (Show File, Open in External Viewer), which
-                // carry the items list's icons. A split entry follows the entry right
-                // above it, a tab entry -- none, as Firefox's split entries
-                // (main-popupset.inc.xhtml).
+                // The tab menu: one tab, two tabs, a split's tab. Every split entry
+                // (Add / Open in Split View, Separate Split View / Tabs, Reverse Tabs)
+                // shows Weavero's split glyph (tab-split.ts entry(), split-glyph.ts).
                 const noneWhereNone = (items, what) => {
-                    const split = items.filter(x => /Split View|Reverse Tabs/.test(x.getAttribute("label") || ""));
+                    const split = items.filter(x => /Split View|Reverse Tabs|Separate Tabs/.test(x.getAttribute("label") || ""));
                     assert.ok(split.length, theme + ": " + what + ": fixture: a split entry");
-                    const shown = (el) => el.localName === "menuitem" && !el.hidden && win.getComputedStyle(el).display !== "none";
                     for (const x of split) {
-                        let above = x.previousElementSibling;
-                        while (above && (!shown(above) || split.includes(above)) && above.localName !== "menuseparator") above = above.previousElementSibling;
-                        const want = !!(above && above.localName === "menuitem" && iconOf(above));
-                        const who = above && above.localName === "menuitem" ? above.getAttribute("label") + (want ? " (icon)" : "") : "a separator";
-                        assert.strictEqual(!!iconOf(x), want, theme + ": " + what + ": " + x.getAttribute("label") + (want ? " has an icon, as " : " has none, as ") + who + " above it");
+                        assert.ok(iconOf(x), theme + ": " + what + ": " + x.getAttribute("label") + " has its split icon");
                     }
                 };
                 ZT.select(t1.id); await sleep(300);
@@ -910,14 +1014,14 @@ describe("Weavero — split view: two tabs side by side", function () {
                 await sleep(500);
                 try {
                     await withTabMenu(t1.id, async (items) => noneWhereNone(items, "a split's tab"));
-                    // The split's own menu (Firefox's split-view menu: no icons).
+                    // The split's own menu: its Separate and Reverse entries carry their glyphs.
                     const more = doc.querySelector("#wv-tsplit-layer .wv-tsplit-footer") || doc.body;
                     wv._wvTabSplitFooterMenu(win, s, more);
                     const pop = await waitFor(() => doc.getElementById("wv-tsplit-menu"), 3000, "the split's menu");
                     await sleep(300);
-                    const its = Array.from(pop.querySelectorAll(":scope > menuitem"));
-                    assert.ok(its.length, theme + ": fixture: the split's menu entries");
-                    for (const x of its) assert.strictEqual(iconOf(x), "", theme + ": the split's menu: " + x.getAttribute("label") + " has none, as Firefox's");
+                    const its = Array.from(pop.querySelectorAll(":scope > menuitem")).filter(x => /Separate|Reverse/.test(x.getAttribute("label") || ""));
+                    assert.ok(its.length, theme + ": fixture: the split's menu's Separate / Reverse entries");
+                    for (const x of its) assert.ok(iconOf(x), theme + ": the split's menu: " + x.getAttribute("label") + " has its split icon");
                     try { pop.hidePopup(); } catch (er) {}
                 }
                 finally { wv._wvTabSplitSeparate(win, s.id); await sleep(300); }

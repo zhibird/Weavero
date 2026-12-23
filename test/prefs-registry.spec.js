@@ -35,13 +35,59 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         const got = measure();
         try { await IOUtils.writeUTF8(PathUtils.join(PathUtils.tempDir, "wv-prefs-registry.json"), JSON.stringify(got, null, 1)); } catch (_) {}
         assert.isOk(EXPECTED, "EXPECTED is recorded (see the file the run just wrote)");
-        assert.deepEqual(got, EXPECTED);
+        // The saved-search folders (search-folders.ts, paneorg 2026-11-27) are in testing:
+        // on by default in a pre-release build only, and off in a public beta too (betaOff,
+        // MJT 2026-11-28). People and the collections funnel were too, until 1.3.0: on
+        // in every build since (MJT 2026-12-08), as EXPECTED records them.
+        const pre = /-/.test(String(wv._version || "")) && !/-rc\.\d+$/.test(String(wv._version));
+        const beta = /-beta\.\d+$/.test(String(wv._version || ""));
+        const want = Object.assign({}, EXPECTED, { collectionsSearchFolders: pre && !beta, collectionsSearchFoldersNames: pre });
+        assert.deepEqual(got, want);
+    });
+
+    it("a trial's default follows the build: dev on, public beta on except the folders, release off", function () {
+        const d = (k, v) => wv._wvPrefDefault(k, v);
+        for (const k of ["collectionsSearchFolders", "collectionsSearchFoldersNames"]) {
+            assert.isTrue(d(k, "1.3.0-dev.106"), k + " on a dev build");
+            assert.isFalse(d(k, "1.3.0"), k + " off on a release");
+        }
+        assert.isFalse(d("collectionsSearchFolders", "1.3.0-beta.1"), "the folders off in a public beta");
+        assert.isTrue(d("collectionsSearchFolders", "1.3.0-collfunnel.7"), "a branch build is not a public beta");
+        // People and the collections funnel left the trials at 1.3.0 (MJT 2026-12-08, "W1:
+        // Researchers on in 1.3.0", "Funnel on too"): on by default on every build, the release included.
+        for (const k of ["collectionsFunnel", "enablePeople"]) {
+            for (const v of ["1.3.0-dev.106", "1.3.0-beta.1", "1.3.0", "1.3.1"]) assert.isTrue(d(k, v), k + " on by default on " + v);
+        }
+        // The Feeds tab (a devOnly trial with def: false since 1.3.0-lefttabs.4) is no longer a trial since 2026-12-06:
+        // the same default on every build, release included (MJT: "ticked as a default setting in the coming release");
+        // that default follows the layout (the next test: off in "Button and Section" since layout D, 2026-12-07).
+        for (const v of ["1.3.0-dev.106", "1.3.0-lefttabs.4", "1.3.0-beta.1", "1.3.0"]) {
+            assert.isTrue(wv._wvPrefDefault("leftTabFeeds", v, "tabs"), "the Feeds tab on by default in the tabs layout on " + v);
+            assert.isFalse(wv._wvPrefDefault("leftTabFeeds", v, "button"), "off by default in Button and Section (layout D) on " + v);
+        }
     });
 
     it("registering again changes nothing (idempotent)", function () {
         const before = JSON.stringify(measure());
         wv._wvRegisterDefaultPrefs();
         assert.equal(JSON.stringify(measure()), before);
+    });
+
+    // A default that follows the layout shown (prefs-table.ts `layoutDef`): the Feeds tab off in "As in v1.2.5"
+    // (v125, "the exact old look"), on in every other layout, on every build (MJT 2026-12-06, "Ok for your
+    // recommendations") -- except "Button and Section" since layout D (MJT 2026-12-07, DEC-21: there row 1 carries
+    // the section jumps, the tabs a Settings option; Q5 (a): the other layouts unchanged). The layout given stands in
+    // for the one shown; the runner's own is checked in feeds-tab-v125.spec.js, with the default branch and the strip.
+    it("a layout's default: the Feeds tab off in the v125 and Button and Section layouts, on in the others, on every build", function () {
+        const d = (k, v, layout) => wv._wvPrefDefault(k, v, layout);
+        for (const v of ["1.3.0-dev.106", "1.3.0-lefttabs.4", "1.3.0-beta.1", "1.3.0"]) {
+            assert.isFalse(d("leftTabFeeds", v, "v125"), "off by default in v125 on " + v);
+            assert.isFalse(d("leftTabFeeds", v, "button"), "off by default in Button and Section (layout D) on " + v);
+            for (const layout of ["tabs", "tree", "dock"]) assert.isTrue(d("leftTabFeeds", v, layout), "on by default in " + layout + " on " + v);
+        }
+        // Only that row follows the layout: a row without `layoutDef` answers the same in v125.
+        assert.strictEqual(d("collectionsFunnel", "1.3.0-dev.106", "v125"), d("collectionsFunnel", "1.3.0-dev.106", "tabs"), "the funnel's default does not follow the layout");
+        assert.deepEqual(Object.keys(wv._wvPrefsTable()).filter(k => wv._wvPrefsTable()[k].layoutDef), ["leftTabFeeds"], "the rows whose default follows the layout");
     });
 
     // eslint-disable-next-line no-var
@@ -61,12 +107,39 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "annSelectorHidden": false,
         "autoHideEmptyLibraryBookmarks": false,
         "autoHideEmptyReaderBookmarks": false,
+        // Backups (backups.ts, branch backups): the automatic ones, the dailies kept.
+        "backup.auto": true,
+        "backup.keepDaily": "i:7",
+        // The opt-in beta channel (updates.ts, branch betaopt, 2026-12-09): the switch, automatic installs
+        // (the runner turns them off with a user value: zotero-plugin.config.ts), the last check's record,
+        // and the specs' local manifests.
+        "updates.beta": false,
+        "updates.auto": true,
+        "updates.lastCheck": "s:",
+        "updates.lastResult": "s:",
+        "updates.lastRun": "s:",
+        "updates.betaUrl": "s:",
+        "updates.releaseUrl": "s:",
         "bookmarkCollectionScroll": "s:top",
         "bookmarkPageNumbers": true,
         "collapseAdvancedToQuickSearch": true,
+        // The collections funnel's default (coll-funnel.ts, 1.3.0-collfunnel.1): its JSON and
+        // its Settings boxes, everything shown.
+        "collFunnelDefault": "s:",
+        "collFunnelShowCollections": true,
+        "collFunnelShowFeeds": true,
+        "collFunnelShowFolders": true,
+        "collFunnelShowSearches": true,
+        "collFunnelShowSpecial": true,
+        // The collections funnel (coll-funnel.ts): on in every build since 1.3.0 (MJT 2026-12-08).
+        "collectionsFunnel": true,
         "collectionsIndentGuides": true,
         "collectionsPaneToggle": true,
         "collectionsPathTooltip": true,
+        // Folders for saved searches (search-folders.ts, paneorg 2026-11-27): a devOnly trial,
+        // on by default in a pre-release build only (the override in the test above).
+        "collectionsSearchFolders": true,
+        "collectionsSearchFoldersNames": true,
         "collectionsStickyMax": "i:7",
         "collectionsStickyParents": true,
         "compactTitleBar": true,
@@ -75,7 +148,7 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "compactTitleBarPluginsManager": true,
         "compactTitleBarReader": true,
         "ctrlClickSplit": "s:horizontal",
-        "debug": false,
+        // (debug: gone in citetab.15, Weavero's traces follow Zotero's debug output; debug-zotero.spec.js.)
         "defattMarkAuto": true,
         "defattSortFirstAuto": true,
         "defattSortFirstDefault": true,
@@ -122,12 +195,17 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "enableOpenExternalViewer": true,
         "enableOpenRelatedSubmenu": true,
         "enableOutlineTextHighlight": true,
+        // People (people.ts, 1.2.1-people.1): on in every build since 1.3.0 (MJT 2026-12-08).
+        "enablePeople": true,
         "enablePluginsSearch": true,
         "enableReadStatusFilter": true,
+        "enableReaderAnnFilter": true,
         "enableReaderBookmarks": true,
         "enableReaderSidebar": true,
         "enableReaderView": true,
         "enableReaderViewIcons": true,
+        "enableFeeds": true,
+        "enableReferences": true,
         "enableRelatedColumn": true,
         "enableRelations": true,
         "enableRightPane": true,
@@ -151,14 +229,31 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "enableZoomScheme": false,
         "enableZoteroLinks": true,
         "filterBuildMode": true,
+        // The Group Libraries line folded (group-fold.ts, 1.2.1-grpfold.1): open by default.
+        "groupLibrariesCollapsed": false,
         "hideNativeAnnSelector": false,
         "inlineLinks": true,
         "itemCountBreakdown": true,
         // Pinned section headers in the item pane (2026-11-03).
         "itemPaneStickyHeaders": true,
+        // The collections column's Feeds tab (feeds-tab.ts, 1.3.0-lefttabs.4): the same default on
+        // every build, release included, since 2026-12-06 (no longer a devOnly trial); it follows the
+        // layout shown, the runner's "Button and Section", where it is off since layout D (2026-12-07).
+        "leftTabFeeds": false,
+        // Its choice made in Settings, none by default (prefs-table.ts `choice`, 2026-12-06).
+        "leftTabFeedsChoice": "i:-1",
+        // The long item-pane lists' sort, per section (list-filter.ts, citations M4).
+        "listSort.citedBy": "s:newest",
+        "listSort.references": "s:paper",
+        // The local file links opened after Weavero's question (1.2.3).
+        "localFileLinksOpened": "s:",
+        // Merging duplicates, newest first (merge-order.ts, 2026-12-03).
+        "mergeNewestFirst": true,
         "newMainWindow": true,
         // Notes: the heading folds and the outline (2026-11-03).
         "noteFolding": true,
+        // Notes: citations after Zotero links (2026-11-09).
+        "noteLinkCitations": true,
         "noteOpenInDeckWindow": true,
         "noteOutline": true,
         "outlineKey.anchorBottom": "s:",
@@ -168,6 +263,13 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "outlinePageNumbers": true,
         "outlineTextSize": "s:zotero",
         "paneDragNoCollapse": true,
+        // The sections locked at the bottom of the item pane, per view (a JSON
+        // list since 1.2.1-panelock.2), and their heights (pane-lock.ts): the
+        // feeds lock Why relevant.
+        "paneLock.feed": "s:[\"weavero-feeds\"]",
+        "paneLock.heights": "s:{}",
+        "paneLock.library": "s:[]",
+        "paneLock.reader": "s:[]",
         // The item pane sections' Settings defaults for a new window
         // (pane-scope.ts; dev.112 per level, dev.113 + the item itself).
         "paneScope.backlinks.ann": false,
@@ -214,18 +316,65 @@ describe("Weavero — default-branch registrations (characterization)", () => {
         "paneScope.tags.pin.att": false,
         "paneScope.tags.pin.note": false,
         "paneScope.tags.pin.own": false,
+        // The Researchers tab (people.ts, 1.3.0-people3.1): the list's sort, its
+        // chip, its filters (JSON), the name order of each place; the table's
+        // columns (JSON, 1.3.0-peoplenet.15); the right pane's width and state
+        // (JSON, 1.3.0-peoplenet.16).
+        // Citing my work's sort (citing.ts, 1.3.0-citing).
+        "people.citingSort": "s:new",
+        "people.columns": "s:{}",
+        "people.filters": "s:{}",
+        "people.names.links": "s:last",
+        "people.names.list": "s:last",
+        "people.names.title": "s:last",
+        "people.names.tree": "s:last",
+        "people.pane": "s:{}",
+        "people.show": "s:all",
+        "people.sort": "s:last",
+        // The Researchers button in the collections pane's toolbar (people-toolbar.ts,
+        // 1.3.0-rsbtn, MJT 2026-11-27).
+        "peopleToolbarButton": true,
+        // (peopleButtonPlace, the 4-place trial of 2026-12-05, ended 2026-12-07 ~17:5x: "Row 1 end, trial ends
+        // (Recommended)"; its value cleared at startup, index.ts.)
+        // TRIAL (bm-layouts.ts WV_BM_LAYOUT_IDS, MJT 2026-12-05): the bookmarks layout. "Button and
+        // Section" by default since MJT 2026-12-07 ("Build it", DEC-21; f0f828af), the tabs before.
+        "bookmarksLayout": "s:button",
+        // Layout D's Bookmarks Toolbar shown (bm-layouts.ts _wvBmLayout, MJT 2026-12-07 "Menu + Settings").
+        "bmToolbar.shown": true,
+        // A pinned library tab's name (dev.68, MJT 2026-11-21).
+        "pinnedLibraryTabName": true,
+        "previewEntryHighlight": true,
         "previewLinkZones": true,
+        // Zotero's progress window with minimize and maximize (branch progwin, 2026-11-26).
+        "progressWindowButtons": true,
         "readerItemPane": true,
         "readerLayoutMenu": true,
         "readerOutlineTakeover": true,
         "readerUndoButtons": true,
         "recolorAmLinks": true,
+        "referencesBibliographyMarks": true,
+        // The reference card's open buttons (DEC-55, card138).
+        "referencesCardExternal": true,
+        "referencesCardOnline": true,
+        "referencesCardSplit": true,
+        "referencesCardTab": true,
+        "referencesCardWindow": true,
+        // Build Zotero's structure data for all PDFs (sdt-build.ts, citations M5): OFF.
+        "referencesBuildStructure": false,
+        "referencesBuildStructurePaused": false,
+        "feedsJournals": true,
+        "referencesCitedBy": true,
+        "referencesSection": true,
+        "remoteFileLinks": false,
+        "remoteFileLinksOpened": "s:",
         "selectedTabRing": true,
         "separateTaskbarButtons": false,
         "sessionAutoReopen": true,
+        "sessionBookmarkConfirm": true,
         "sessionSort": "s:created",
         "sessionSortReverse": false,
         "showLibraryBookmarksInReader": true,
+        "splitViewFollow": false,
         "splitViewFooter": true,
         "tagSelectorHandle": true,
         "titleLinesCount": "i:2",

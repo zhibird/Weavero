@@ -339,6 +339,22 @@ describe("Weavero — clickable column counts open a popup of what was counted",
                 if (!l || win.getComputedStyle(e).cursor !== "pointer") dead.push(x);
             }
             assert.deepEqual(dead, [], "every x between the numbers hits a number");
+            // And each number's own digits are its own link's (1.3.0-dev.118: the two hit
+            // areas were made to meet whatever the font -- neither may cover the other's
+            // digits). The digits' box is the link's text, without its padding or its bar.
+            const stolen = [];
+            for (const link of links) {
+                const r = doc.createRange();
+                r.selectNodeContents(link);
+                const d = r.getBoundingClientRect();
+                assert.isAbove(d.width, 0, "the digits of " + link.dataset.wvCount + " have a box");
+                for (const x of [d.left + 0.5, d.left + d.width / 2, d.right - 0.5]) {
+                    const e = /** @type {any} */ (doc.elementFromPoint(x, y));
+                    const l = e && e.closest && e.closest(".wv-col-count");
+                    if (l !== link) stolen.push(link.dataset.wvCount + " at x=" + x.toFixed(1) + " hits " + (l ? l.dataset.wvCount : "no link"));
+                }
+            }
+            assert.deepEqual(stolen, [], "each number's own digits hit its own link");
         }
         finally { cell.remove(); }
     });
@@ -687,12 +703,13 @@ describe("Weavero — clickable column counts open a popup of what was counted",
     });
 
     // MJT 2026-10-26: "Backlinks section rows (Shift or middle-click = open
-    // the note in a new window); Ok" / "Also from the popups".
-    it("a related or backlink row opens in a new window with Shift+click or a middle click, and the popup closes", async function () {
+    // the note in a new window); Ok" / "Also from the popups". MJT 2026-11-17
+    // (open-where.ts): the middle click is a tab in the background.
+    it("a related or backlink row opens in a new window with Shift+click, in a background tab with a middle click, and the popup closes", async function () {
         const anchor = doc.documentElement;
         const calls = [];
-        wv._wvOpenItemInNewWindow = async (item) => { calls.push(item && item.id); return true; };   // own properties over the shared methods
-        wv._wvBlOpenSource = (srcItem, src, opts) => { calls.push("bl:" + (srcItem && srcItem.id) + ":" + !!(opts && opts.newWindow)); };
+        wv._wvOpenTarget = async (w, target, where) => { calls.push(where + ":" + (target && target.item && target.item.id)); return true; };   // own properties over the shared methods
+        wv._wvBlOpenSource = (srcItem, src, opts) => { calls.push("bl:" + (srcItem && srcItem.id) + ":" + (opts && opts.where)); };
         try {
             for (const ev of [new win.MouseEvent("click", { bubbles: true, shiftKey: true }), new win.MouseEvent("auxclick", { bubbles: true, button: 1 })]) {
                 closePanel();
@@ -707,8 +724,8 @@ describe("Weavero — clickable column counts open a popup of what was counted",
             await wvT.waitFor(() => panel().style.display === "none", 2000);
             assert.strictEqual(panel().style.display, "none", "a backlink's middle click closes it too");
         }
-        finally { delete wv._wvOpenItemInNewWindow; delete wv._wvBlOpenSource; closePanel(); }
-        assert.deepEqual(calls, [R1.id, R1.id, "bl:" + S.id + ":true"]);
+        finally { delete wv._wvOpenTarget; delete wv._wvBlOpenSource; closePanel(); }
+        assert.deepEqual(calls, ["window:" + R1.id, "background:" + R1.id, "bl:" + S.id + ":background"]);
     });
 
     it("a tag row adds that tag to the clicked window's Tag filter and closes the popup", async function () {

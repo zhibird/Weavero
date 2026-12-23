@@ -6,6 +6,7 @@ them, real drag sessions can't be forged, and OS window focus is
 meaningless under a headless display. These run by hand. Companion
 pages: [disable-testing](disable-testing.md),
 [restart-testing](restart-testing.md),
+[real-input-testing](real-input-testing.md) (the short pre-release pass),
 [taskbar-overlay-testing](taskbar-overlay-testing.md) (its S6/S7/S11
 rows are part of this checklist on Windows).
 
@@ -309,6 +310,16 @@ entries; click one entry first so it has the blue cursor.
       **Delete 2 Entries** and has no Rename…, Edit Region… or Reset.
 - [ ] **Open** from the menu → the entry becomes the cursor and the only
       selection, and the view jumps to it.
+- [ ] **Title Case / Sentence case** (2026-12-02), on a paper whose
+      outline is in ALL CAPS: right after Rename… the menu shows Zotero's
+      **Title Case** and **Sentence case** (the same words as a right-click
+      on Publication in the item pane). Title Case on "THE RAIN NOISE
+      PARADOX" → "The Rain Noise Paradox"; "II. METHODS" → "II. Methods";
+      the entry keeps its page, highlight region and children. **Ctrl+Z**
+      in the outline → the old title is back. Ctrl+click several entries,
+      right-click one of them → Title Case changes them all, and ONE Ctrl+Z
+      brings them all back. On an entry already in Title Case, Title Case is
+      greyed.
 
 ## Bookmarks tab menu (after touching the Bookmarks-tab wiring / page labels)
 
@@ -454,7 +465,7 @@ tab. Weavero shows the reader's panes there instead.
       (nothing stays hidden after a reader-tab open).
 - [ ] **Separate reader window** → View: a *Layout* submenu at the end
       (same label as the main window's), with *Sidebar*, *Context Pane*
-      (only while Tabs & Windows → "item pane in separate reader windows"
+      (only while Tabs and Windows → "item pane in separate reader windows"
       is on; it toggles THAT pane) and *Colour and Tag Selector*. With
       "Hide title bar" on, the same through the hamburger's View cascade.
 - [ ] **Keyboard**: Alt+V, L (Layout), then the first letter of an item
@@ -778,6 +789,74 @@ Real right-click menus; the spec builds them without opening.
       tabs menu → the same set. Switch tab sessions and back → each
       session's windows have their own sets.
 
+## Collections funnel (after touching coll-funnel.ts or the collections tree filter)
+
+Run `test/coll-funnel.spec.js` first (rows, AND with the search box, the
+default, sessions), then by hand -- what synthetic events cannot show:
+
+- [ ] Nothing filtered, the search closed: the collections toolbar reads
+      **New Collection, Bookmarks, Researchers, magnifier** -- one
+      magnifier, no funnel. Click the magnifier: the search box opens on a
+      line of its own with the **funnel at its end** (28 px, its arrow
+      shown); the magnifier has not moved. Same at the pane's narrowest
+      width (drag the splitter to its stop).
+- [ ] The search box open and EMPTY: a real press on the funnel opens its
+      panel under it; the box stays and nothing hops (a scripted click
+      cannot show this: it moves no focus). A second press closes the panel;
+      with no chip chosen the line then closes and only the magnifier is
+      left. A click in the items list or **Escape** closes the panel too.
+      With a text in the box: the text and the filtered tree stay while the
+      panel is open. Zotero 10 and macOS too when at hand.
+- [ ] Chips: a click shows only (blue), **Alt+click** hides (red slash);
+      switching direction clears the other chips of the row. The panel
+      stays open while chips are clicked.
+- [ ] A chip chosen, then a click in the collection tree (the search closes):
+      the funnel is on the first line, **lit, right before the magnifier**;
+      the magnifier has not moved by a pixel. Its tooltip names what is
+      filtered ("only Collections · hiding My Group"). Clear the chips from
+      the panel: the funnel goes when the panel closes. Light and dark
+      themes: the chips, icons and dot readable.
+- [ ] Disable Weavero and enable it again, open the collections search and
+      click elsewhere: the empty box closes (Zotero's own blur listener was
+      given back).
+- [ ] Hide every kind: the tree shows **Nothing matches the funnel. Clear**;
+      a real click on **Clear** brings everything back.
+- [ ] **Bookmarks pane** chip: a click = the pane's *Bookmarks only* (the
+      pane's own ⇕ button follows, and the reverse); Alt+click hides the
+      pane in this window only.
+- [ ] **Use as Default**: open Settings → Extras → Collections: the *Shown
+      by default* boxes and the libraries line match; a new window (Ctrl+N)
+      starts from it. Untick a box in Settings: every window that follows
+      the default follows it; a window with its own filter keeps it.
+- [ ] With the plugin Saved Search Folders installed (a dev profile): hide
+      **Saved searches**, then show only them: its folders go and come back
+      with their searches, no empty folder left; Alt+click the
+      **Saved-search folders** chip is Weavero's folders only.
+- [ ] Restart: each window gets its own funnel back (the first window too,
+      with only its library tab open). Zotero 11: a second library tab
+      shows the same funnel (the window's), its own funnel button included
+      -- there it is shown on the first line in every state: beside the
+      magnifier with nothing filtered and the search closed, and still on
+      the first line, not at the field's end, when that tab's search opens
+      (only the window's first library view has the funnel in the field so
+      far; `test/coll-funnel.spec.js` checks the second tab).
+- [ ] The Bookmarks pane's tools follow the same rule (run
+      `test/bookmarks-pane.spec.js` first): **Add, New Folder, Sort,
+      magnifier**; the magnifier opens the search row with the funnel at its
+      end; a chip on and the row closed, the funnel is lit right before the
+      magnifier: the dot alone, no grey background (that fill is for its
+      open popup), and its tooltip names what is filtered ("Bookmarks
+      filter: only Collections · hiding Yellow"), as the collections
+      funnel's does. Press and hold either funnel: both darken the same way.
+      Both magnifiers end on the same column, both funnels read
+      as the same control (light and dark, the narrowest pane, 100 % and
+      125 %). With the chip popup open, ONE real click on Sort, on Add and
+      on the magnifier each does its action. **Escape** in the search field
+      clears its text, then closes the row. With a sort on at the narrowest
+      pane and the funnel lit: nothing wraps, nothing is drawn over its
+      neighbour. The toolbar dropdown has the same row and funnel; Escape
+      there closes the whole dropdown.
+
 ## Popups (after touching popup code)
 
 Run `test/popups.spec.js` first, then by hand:
@@ -795,16 +874,44 @@ button are only checked by hand (2026-10-26).
 
 - [ ] Backlinks section, a note row: Shift+click → the note opens in a note
       window, scrolled to the link, which flashes; a plain click → a tab.
-- [ ] The same row with the middle button → a note window, and no
+- [ ] The same row with the middle button → a note TAB, in front (no longer
+      a window; Zotero's note opener has no background mode), and no
       autoscroll cursor appears.
 - [ ] An annotation row (a link in an annotation comment): Shift+click → a
       reader window at that annotation.
-- [ ] Tab to a row, Shift+Enter → a new window.
+- [ ] Tab to a row, Shift+Enter → a new window; Ctrl/Cmd+Enter → beside.
 - [ ] Items list, click a Backlinks number, then middle-click a row in the
-      popup → a new window, and the popup closes.
+      popup → a tab in the background, and the popup closes.
 - [ ] Click a Related number; Shift+click a related paper → its PDF in a
       reader window; a related note → a note window; a paper with no file →
       selected in the library, as a plain click.
+
+## Where a link opens: the opening modifiers (after touching open-where.ts or a link handler)
+
+`test/open-where.spec.js` drives synthetic presses; XUL and the reader may
+ignore those (isTrusted false), so each surface needs one REAL press. ⌘ for
+Ctrl on macOS. Prepare: a PDF with a comment holding a `zotero://open-pdf`
+link to another PDF, a note holding the same link.
+
+- [ ] Split the library and PDF A. In the items list, Ctrl+click the comment
+      link (an annotation row) → PDF B takes A's side, A stays open as a tab.
+- [ ] The same from PDF A's reader sidebar (A in a split with the library) →
+      PDF B takes the other side, the library's; the library tab stays open.
+- [ ] A note tab alone: Ctrl+click its link → a new split, the note and the PDF.
+- [ ] Shift+click the same link → a new window; a middle click → a tab in the
+      background, nothing on screen moves, no autoscroll, no paste (Linux).
+- [ ] My Library locked (*Lock Tab*): Ctrl+click a link in the library →
+      the PDF beside the library; from that PDF's sidebar, Ctrl+click another
+      link → it shows beside the library in the PDF's place (the PDF's tab
+      stays open), the library stays.
+- [ ] Items list: select a paper, Ctrl+Enter (⌘+Return) → its PDF beside;
+      Ctrl+Enter in the quick search box does nothing new; Enter and
+      Shift+Enter are Zotero's.
+- [ ] A PDF's internal link (a figure reference): Ctrl+click → the second
+      view; a middle click → the same PDF at the figure in a background tab.
+- [ ] macOS: Control+click a link → the context menu only, nothing opens.
+- [ ] With Zotero's *Open PDFs in a new window* on, a plain click on a
+      `zotero://open-pdf` link opens a window, as Zotero's own handler does.
 
 ## Backlinks on the children (after touching the attachment badge, the reader buttons or the by-part popup)
 
@@ -953,22 +1060,28 @@ and the item pane's own render are checked by hand (2026-10-27).
       other files Zotero cannot annotate, e.g. a PDF + a Word file
       (2026-10-30).
 
-## Settings window buttons (Windows, after touching the Settings opener or its watcher)
+## Settings window and Plugins Manager buttons (Windows, after touching their openers or the Settings watcher)
 
 The spec drives destroy/init directly; the real toggle goes through the
-Plugins Manager (2026-10-26).
+Plugins Manager (2026-10-26). Since 2026-11-27 (MJT, "1a"; "same as
+Settings" for the Plugins Manager) the buttons follow Weavero only when
+the window opens: an open window is never restyled (that took native code).
 
 - [ ] Weavero enabled, open Settings → minimize, maximize and close.
 - [ ] With Settings still open, disable Weavero in the Plugins Manager →
-      the open Settings window keeps only close (a maximized one is
-      restored first); enable it again → minimize and maximize come back.
-- [ ] Weavero disabled, open Settings, then enable Weavero → the buttons
-      appear on that window.
+      the open Settings window keeps its three buttons, nothing else
+      changes on it but Weavero's pane going; close it and open Settings
+      again → close only (Zotero's dialog). Enable Weavero with that
+      window open → still close only; close it, open Settings again →
+      minimize and maximize.
 - [ ] Plugins Manager open (Weavero enabled: minimize, maximize, close).
       Click Weavero's own toggle and keep the pointer still → the card stays
       where it is, like any other plugin's, and can be switched back on at
-      once; the window is back to Zotero's close-only title bar. Move the
-      pointer off the list → the card moves to Disabled and the list narrows.
+      once; the window keeps its three buttons. Move the pointer off the
+      list → the card moves to Disabled and the list narrows. Close the
+      manager, open it again (Tools → Plugins) → close only (Zotero's
+      dialog); enable Weavero there → still close only; close it, open it
+      again → minimize and maximize.
 
 <!-- 2026-10-26: Weavero's widened list used to shrink under the pointer at
      disable, so the page moved the card at once. -->

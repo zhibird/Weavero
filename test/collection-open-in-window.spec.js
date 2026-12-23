@@ -1,4 +1,4 @@
-/* global describe, it, before, after, assert, Zotero */
+/* global describe, it, before, beforeEach, after, assert, Zotero, Services, wvT */
 
 // A collection, library or saved search opens in a NEW main window from the
 // collections context menu ("Open in New Window") or with a middle-click, and
@@ -50,12 +50,44 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         search = new Zotero.Search(); search.name = "wv-open-in-window-search-" + Date.now(); search.libraryID = Zotero.Libraries.userLibraryID;
         search.addCondition("title", "contains", "wv-no-such-title-" + Date.now());
         await search.saveTx();
+        // The tree must draw the rows the tests use together (My Library, both collections, the
+        // search). A bookmarks list an earlier spec left in the collections pane kept the tree at a
+        // 60-px body in the runner's 600-px window: rows 0-3 drawn, the search not, rows re-created
+        // at every scroll, and 6 tests failed one after another (1.3.8 CI, macOS release, shard 2/2,
+        // after bookmarks-layouts.spec.js; mjt replays ci138g/ci138i, 2026-12-19). Said here, with
+        // the tree's state, instead of as a cascade.
         await cv.selectLibrary(Zotero.Libraries.userLibraryID);
-        await waitFor(() => rowElFor("C" + coll.id) && rowElFor("C" + coll2.id), 5000, "the collections' rows rendered");
+        const treeState = () => {
+            try {
+                const body = doc.querySelector("#collection-tree .virtualized-table-body");
+                return JSON.stringify({ sectionShown: typeof wv._wvBmSecState === "function" ? wv._wvBmSecState(win).shown : null,
+                    bmpane: Array.from(doc.querySelectorAll("#zotero-collections-pane .wv-bmpane")).map(e => Math.round(e.getBoundingClientRect().height)),
+                    bodyH: body && Math.round(body.getBoundingClientRect().height), winH: win.innerHeight,
+                    drawn: Array.from(doc.querySelectorAll("#collection-tree .row")).map(e => e.id.replace("collection-tree-row-", "")).join(","),
+                    idx: [cv.getRowIndexByID("C" + coll.id), cv.getRowIndexByID("C" + coll2.id), cv.getRowIndexByID("S" + search.id)] });
+            }
+            catch (e) { return String(e); }
+        };
+        try { await waitFor(() => rowElFor("L" + Zotero.Libraries.userLibraryID) && rowElFor("C" + coll.id) && rowElFor("C" + coll2.id) && rowElFor("S" + search.id), 5000, "the tests' rows drawn together"); }
+        catch (e) { const said = /** @type {{ message?: string }} */ (e); throw new Error(((said && said.message) || String(e)) + " " + treeState()); }
         // The first test failed twice in full Zotero 10 runs and never alone: the items
         // list moved to the context row 300 ms after the press. A guess, not proven: a
         // select event still due from the setup, reading the silent context when it fires.
         await new Promise(r => win.setTimeout(r, 500));
+    });
+
+    // Each test starts on My Library with no context left over (tests.md: a test sets its
+    // start FIRST). A test that failed half-way left its silent context pending: on the 1.3.8
+    // CI (macOS, Zotero release) the next attempt and the next tests read "C7" for My Library,
+    // and six tests failed after one.
+    beforeEach(async function () {
+        this.timeout(20000);
+        const g = doc._wvCollTreeGestures;
+        try { if (g) g.settle(); } catch (e) {}
+        doc._wvCollCtx = null; doc._wvCollMenuCtx = null;
+        const LIB = "L" + Zotero.Libraries.userLibraryID;
+        await cv.selectLibrary(Zotero.Libraries.userLibraryID);
+        await wvT.waitFor(() => selectedID() === LIB && (win.ZoteroPane.itemsView.collectionTreeRows || []).map(r => r.id).join() === LIB, 5000, 50);
     });
 
     after(async () => {
@@ -69,12 +101,12 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
     it("a right-click highlights the row without touching the items list; dismissed -> back, acted -> committed", async function () {
         this.timeout(20000);
         const g = doc._wvCollTreeGestures, menu = doc.getElementById("zotero-collectionmenu");
-        const rowEl = rowElFor("C" + coll.id), LIB = "L" + Zotero.Libraries.userLibraryID, C = "C" + coll.id;
+        const LIB = "L" + Zotero.Libraries.userLibraryID, C = "C" + coll.id;
         const listRows = () => (win.ZoteroPane.itemsView.collectionTreeRows || []).map(r => r.id).join();
         await waitFor(() => listRows() === LIB, 5000, "items list on My Library");
         assert.strictEqual(selectedID(), LIB, "start on My Library");
         // right mousedown: silent context selection, Zotero's handler pre-empted
-        const md = evt("mousedown", { button: 2, target: rowEl });
+        const md = evt("mousedown", { button: 2, target: rowElFor(C) });
         g.onRightDown(md);
         assert.strictEqual(md.stopped, 1, "Zotero's mousedown selection pre-empted");
         // the tree gets focus at mousedown as with Zotero's own handler (its focus() is a setTimeout;
@@ -82,29 +114,29 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         await new Promise(r => win.setTimeout(r, 30));
         if (doc.hasFocus()) assert.ok(doc.activeElement && doc.getElementById("collection-tree").contains(doc.activeElement), "the tree got focus at mousedown");
         assert.strictEqual(selectedID(), C, "context row selected (state, for Zotero's menu actions)");
-        assert.strictEqual(rowEl.classList.contains("selected"), false, "but NOT repainted: the visible selection stays");
+        assert.strictEqual(rowElFor(C).classList.contains("selected"), false, "but NOT repainted: the visible selection stays");
         assert.strictEqual(rowElFor(LIB).classList.contains("selected"), true, "My Library still looks selected");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), true, "dashed cue on the target row");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), true, "dashed cue on the target row");
         await new Promise(r => win.setTimeout(r, 300));
         assert.strictEqual(listRows(), LIB, "items list untouched");
         // a re-render from the moved state (Zotero's tree does this around the menu) is painted back
         cv.tree.invalidateRow(cv.getRowIndexByID(C)); cv.tree.invalidateRow(cv.getRowIndexByID(LIB));
         await new Promise(r => win.setTimeout(r, 100));
-        assert.strictEqual(rowEl.classList.contains("selected"), false, "re-rendered context row still not highlighted");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), true, "cue survives the re-render");
+        assert.strictEqual(rowElFor(C).classList.contains("selected"), false, "re-rendered context row still not highlighted");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), true, "cue survives the re-render");
         assert.strictEqual(rowElFor(LIB).classList.contains("selected"), true, "My Library still highlighted after the re-render");
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });
         await waitFor(() => selectedID() === LIB, 2000, "previous selection restored");
         await new Promise(r => win.setTimeout(r, 300));
         assert.strictEqual(listRows(), LIB, "still no reload");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), false, "cue gone");
-        assert.strictEqual(rowEl.classList.contains("selected"), false, "never highlighted");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), false, "cue gone");
+        assert.strictEqual(rowElFor(C).classList.contains("selected"), false, "never highlighted");
         // one of Zotero's actions, in the REAL order (popup hidden first, the command a task later):
         // the context is KEPT for the action -- no focusing, no list change -- until the action
         // itself selects something for real (Zotero selects a collection it just created)
         const C2 = "C" + coll2.id;
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });
         g.onCommand({ target: doc.createXULElement("menuitem") });   // any of Zotero's items, 2 ms later
@@ -113,19 +145,19 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         await new Promise(r => win.setTimeout(r, 400));
         assert.strictEqual(listRows(), LIB, "no list change while the action runs");
         assert.strictEqual(rowElFor(LIB).classList.contains("selected"), true, "no focusing while the action runs");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), true, "cue still on");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), true, "cue still on");
         await cv.selectByID(C2);   // what Zotero does after creating a collection
         await waitFor(() => listRows() === C2, 5000, "the list follows the real selection");
         assert.notOk(doc._wvCollPending, "context ended by the real change");
         assert.strictEqual(rowElFor(C2).classList.contains("selected"), true, "the real selection is highlighted");
         assert.strictEqual(rowElFor(LIB).classList.contains("selected"), false, "My Library no longer");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), false, "cue gone");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), false, "cue gone");
         assert.strictEqual(doc.querySelectorAll("#collection-tree .row.selected").length, 1, "one row painted");
         await cv.selectLibrary(Zotero.Libraries.userLibraryID);
         await waitFor(() => listRows() === LIB, 5000, "back on My Library");
         // cancelled (no real change) -- an item wired through a <command> element (New Collection…),
         // whose event lands on that element, not on the popup: the next input restores, no focusing at all
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });
         g.onCommand({ target: doc.getElementById("cmd_zotero_newCollection") || doc.createXULElement("command") });
@@ -135,8 +167,14 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         // a right-click on the SAME row while its cancelled action's context is still pending:
         // the settle's restore repaints the row and detaches the element under the pointer,
         // so the row must be resolved before settling (traced live 2026-09-22)
-        const inner = rowEl.querySelector(".cell-text") || rowEl.firstElementChild || rowEl;
-        const b = rowEl.getBoundingClientRect();
+        // The row as the tree holds it NOW (each step reads it again): the selections scroll the
+        // tree (collectionTree.jsx ensureRowIsVisible), which re-creates the rows that left its
+        // drawn range (windowed-list.js render) -- a row kept from an earlier step is detached,
+        // its classes say nothing and its child is never connected (1.3.8 CI, macOS).
+        const liveRow = rowElFor(C);
+        assert.ok(liveRow && liveRow.isConnected, "fixture: the context row is drawn");
+        const inner = liveRow.querySelector(".cell-text") || liveRow.firstElementChild || liveRow;
+        const b = liveRow.getBoundingClientRect();
         const again = evt("mousedown", { button: 2, target: inner, clientX: b.left + 40, clientY: b.top + b.height / 2 });
         g.onRightDown(again);
         assert.strictEqual(again.stopped, 1, "pre-empted");
@@ -159,19 +197,19 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         assert.notOk(doc._wvCollPending, "settled");
         await new Promise(r => win.setTimeout(r, 300));
         assert.strictEqual(listRows(), LIB, "list never moved");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), false, "cue gone");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), false, "cue gone");
         assert.strictEqual(doc.querySelectorAll("#collection-tree .row.selected").length, 1, "one row painted");
         // a right-click on the selected row itself is Zotero's own path
         await cv.selectByID(C);
         await waitFor(() => listRows() === C, 5000, "on the collection for real");
-        const md2 = evt("mousedown", { button: 2, target: rowEl });
+        const md2 = evt("mousedown", { button: 2, target: rowElFor(C) });
         g.onRightDown(md2);
         assert.strictEqual(md2.stopped, 0, "not pre-empted");
         assert.notOk(doc._wvCollCtx, "nothing recorded");
         await cv.selectLibrary(Zotero.Libraries.userLibraryID);
         await waitFor(() => listRows() === LIB, 5000, "back on My Library");
         // Weavero's own entry does not count as an action: restored after the grace
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });
         const own = doc.createXULElement("menuitem"); own.setAttribute("data-wv-collection-open", "true");
@@ -180,22 +218,22 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         await waitFor(() => selectedID() === LIB, 2000, "restored after our own entry");
         assert.strictEqual(listRows(), LIB, "list never moved");
         // a right press that never opens the menu is undone after the mouseup grace
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
-        g.onRightUp(evt("mouseup", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
+        g.onRightUp(evt("mouseup", { button: 2, target: rowElFor(C) }));
         assert.strictEqual(selectedID(), C, "context row selected");
         await waitFor(() => selectedID() === LIB, 3000, "undone without a menu");
         assert.strictEqual(listRows(), LIB, "list never moved");
-        assert.strictEqual(rowEl.classList.contains("wv-ctx-row"), false, "cue gone");
+        assert.strictEqual(rowElFor(C).classList.contains("wv-ctx-row"), false, "cue gone");
         // dismissing a menu by right-clicking ANOTHER row: the pending verdict settles first,
         // so the new context's "previous" selection is the real one, not the old context row
         const rowEl2 = rowElFor(C2);
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });                                   // verdict pending (grace)
         g.onRightDown(evt("mousedown", { button: 2, target: rowEl2 }));   // arrives before the tick
         assert.strictEqual(selectedID(), C2, "new context row selected");
         assert.deepEqual(doc._wvCollCtx && doc._wvCollCtx.prev.ids, [LIB], "previous = My Library, not the old context row");
-        assert.strictEqual(rowEl.classList.contains("selected"), false, "old context row not highlighted");
+        assert.strictEqual(rowElFor(C).classList.contains("selected"), false, "old context row not highlighted");
         assert.strictEqual(rowElFor(LIB).classList.contains("selected"), true, "My Library highlighted");
         g.onShowing({ target: menu });
         g.onHidden({ target: menu });
@@ -204,10 +242,10 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         assert.strictEqual(listRows(), LIB, "list never moved");
         assert.strictEqual(doc.querySelectorAll("#collection-tree .row.selected").length, 1, "exactly one row painted selected");
         // a left mousedown records nothing; a submenu's bubbled popuphidden is not the menu's own
-        const md3 = evt("mousedown", { button: 0, target: rowEl });
+        const md3 = evt("mousedown", { button: 0, target: rowElFor(C) });
         g.onRightDown(md3);
         assert.strictEqual(md3.stopped + (doc._wvCollCtx ? 1 : 0), 0, "left button ignored");
-        g.onRightDown(evt("mousedown", { button: 2, target: rowEl }));
+        g.onRightDown(evt("mousedown", { button: 2, target: rowElFor(C) }));
         g.onShowing({ target: doc.createXULElement("menupopup") });
         g.onHidden({ target: doc.createXULElement("menupopup") });
         await new Promise(r => win.setTimeout(r, 100));
@@ -825,6 +863,109 @@ describe("Weavero — open a collection in a new window; right-click keeps the s
         assert.isFalse(fix({ target: plain }), "a command from elsewhere: no-op");
         assert.isFalse(fix({ target: null }), "no target: no-op");
         assert.ok(typeof doc._wvMenuGhostUnwire === "function", "unwire exposed");
+    });
+
+    // Every library tab (zotero#6035; MJT works in several): Zotero 11 gives each library tab after a window's first
+    // its own collections pane and tree, their ids suffixed ("-" + its tab id, libraryView.js init; the tree's rows
+    // `collection-tree-<tab>-row-N`). Until 2026-12-05 the gestures were wired on the plain `#zotero-collections-pane`
+    // alone: in a further tab a right-click selected the row for real (the items list followed it) and a header row's
+    // right-click opened Zotero's menu for whatever was selected. FAILS before then: no gestures on the second tab's
+    // pane (pane.ts _wvWireCollectionTreeGestures, WV_VIEW_MARKS). Zotero 10 has one collections pane: the tests
+    // above. Written UNRUN (the fix agent may not start Zotero): run it with
+    // `WV_TEST_ENTRIES=test/collection-open-in-window.spec.js npm test -- --exit-on-finish`.
+    it("a library tab after the window's first has the same gestures: a header row's right-click swallowed, a row's right-click silent (Zotero 11)", async function () {
+        this.timeout(60000);
+        if (!wvT.nativeWindows() || typeof win.ZoteroPane.newLibraryTab !== "function") return;   // Zotero 10: one collections pane, guarded above
+        if (typeof wv._wvViewMarksOf !== "function") wvT.absent("plugin._wvViewMarksOf");
+        const T = win.Zotero_Tabs, first = T.selectedID, had = new Set(T._tabs.map(t => t.id));
+        const LIB = "L" + Zotero.Libraries.userLibraryID, C = "C" + coll.id;
+        const menu = doc.getElementById("zotero-collectionmenu");
+        const listenerOn = (target, fn) => [...Services.els.getListenerInfoFor(target)].some((l) => l.listenerObject === fn);
+        // A group library, so the tree has a header row (Group Libraries), as the New Collection… test makes one.
+        if (!Zotero.Users.getCurrentUserID()) await Zotero.Users.setCurrentUserID(1);
+        if (!Zotero.Users.getName(Zotero.Users.getCurrentUserID())) await Zotero.Users.setName(Zotero.Users.getCurrentUserID(), "Name");
+        const group = new Zotero.Group();
+        Object.assign(group, { id: Zotero.Utilities.rand(10000, 1000000), name: "wv-tab2-group", description: "",
+            editable: false, filesEditable: false, version: Zotero.Utilities.rand(1000, 10000), archived: false });
+        await group.saveTx();
+        let tab = null, pane2 = null, g2 = null;
+        try {
+            await win.ZoteroPane.newLibraryTab();
+            tab = await wvT.waitFor(() => T._tabs.find(t => !had.has(t.id) && String(t.type).startsWith("library")) || null, 10000);
+            assert.ok(tab, "a second library tab");
+            T.select(tab.id);
+            const view = await wvT.waitFor(() => { const v = win.ZoteroPane.getLibraryView(tab.id); return v && v.loaded && v.collectionsView ? v : null; }, 15000);
+            assert.ok(view, "its view");
+            if (typeof view.waitForLibraryTabState === "function") await view.waitForLibraryTabState();
+            const cv2 = view.collectionsView;
+            pane2 = view.getElement("zotero-collections-pane");
+            assert.match(pane2.id + " " + cv2.id, /-tab-.* .*-tab-/, "fixture: Zotero suffixed its pane's and its tree's ids");
+            // Its own gestures, on its own pane.
+            g2 = await wvT.waitFor(() => { const m = wv._wvViewMarksOf(pane2); return (m && m._wvCollTreeGestures) || null; }, 10000);
+            assert.ok(g2, "the second tab's pane has the gestures");
+            assert.notStrictEqual(g2.onRightDown, doc._wvCollTreeGestures && doc._wvCollTreeGestures.onRightDown, "its own, not the first tab's");
+            assert.isTrue(listenerOn(pane2, g2.onRightDown) && listenerOn(pane2, g2.onContext), "the press and right-click listeners on its pane");
+            assert.isTrue(listenerOn(doc, g2.onCommand), "its command listener on the document");
+            const row2 = (id) => { const i = cv2.getRowIndexByID(id); return (i === false || i < 0) ? null : doc.getElementById(cv2.id + "-row-" + i); };
+            const sel2 = () => { const r = cv2.getRow(cv2.selection.focused); return r ? r.id : null; };
+            const listRows2 = () => ((view.itemsView && view.itemsView.collectionTreeRows) || []).map(r => r.id).join();
+            await cv2.selectLibrary(Zotero.Libraries.userLibraryID);
+            await waitFor(() => sel2() === LIB && listRows2() === LIB && row2(C), 8000, "the second tab on My Library, the collection's row rendered");
+            await waitFor(() => { const i = cv2.getRowIndexByID("L" + group.libraryID); return i !== false && i >= 0; }, 5000, "the group in its tree");
+            const headerIdx = (() => { for (let i = 0; i < cv2.rowCount; i++) { const r = cv2.getRow(i); if (r && r.isHeader && r.isHeader()) return i; } return -1; })();
+            assert.isAtLeast(headerIdx, 0, "fixture: a header row");
+            await cv2.ensureRowIsVisible(headerIdx);
+            const hEl = await waitFor(() => doc.getElementById(cv2.id + "-row-" + headerIdx), 5000, "the header row rendered");
+            // A header row's right-click: swallowed, as in the first tab. Weavero's own Group Libraries menu may
+            // open for it (hidden collections): closed again below.
+            const hcm = evt("contextmenu", { target: hEl, clientX: 0, clientY: 0, screenX: 0, screenY: 0 });
+            g2.onContext(hcm);
+            assert.strictEqual(hcm.stopped, 1, "header right-click swallowed");
+            try { const gm = doc.getElementById("wv-hid-groups-menu"); if (gm) { if (typeof gm.hidePopup === "function") gm.hidePopup(); gm.remove(); } } catch (e) {}
+            // A collection's right-click is not swallowed (Zotero's menu opens)...
+            await cv2.ensureRowIsVisible(cv2.getRowIndexByID(C));
+            await waitFor(() => row2(C), 5000, "the collection's row rendered again");
+            const cm = evt("contextmenu", { target: row2(C), clientX: 0, clientY: 0 });
+            g2.onContext(cm);
+            assert.strictEqual(cm.stopped + cm.prevented, 0, "a collection's right-click is not swallowed");
+            // ...and its press selects the row SILENTLY in this tab's own tree: the list stays on My Library.
+            const md = evt("mousedown", { button: 2, target: row2(C) });
+            g2.onRightDown(md);
+            assert.strictEqual(md.stopped, 1, "Zotero's mousedown selection pre-empted");
+            assert.strictEqual(sel2(), C, "the context row selected in the second tab's tree (state, for Zotero's menu actions)");
+            assert.isTrue(row2(C).classList.contains("wv-ctx-row"), "dashed cue on its row");
+            // DRAWN there too: the rule names #collection-tree, which this tab suffixes (lib/style.ts WV_VIEW_IDS;
+            // until the review of aa2e2524 the class was set and no outline drawn).
+            assert.strictEqual(win.getComputedStyle(row2(C)).outlineStyle, "dashed", "its outline drawn in the second tab (computed)");
+            assert.notStrictEqual(win.getComputedStyle(row2(LIB)).outlineStyle, "dashed", "and not on another row");
+            assert.isFalse(row2(C).matches(wvT.lib().wvViewIdsCss("#collection-tree")), "a row is never taken for its tree (rows are named after it)");
+            assert.isTrue(doc.getElementById(cv2.id).matches(wvT.lib().wvViewIdsCss("#collection-tree")), "the tree is");
+            assert.isFalse(row2(C).classList.contains("selected"), "but not repainted selected");
+            assert.isTrue(!!row2(LIB) && row2(LIB).classList.contains("selected"), "My Library still looks selected there");
+            g2.onShowing({ target: menu });
+            g2.onHidden({ target: menu });
+            await waitFor(() => sel2() === LIB, 3000, "dismissed: the previous selection back");
+            await wvT.sleep(300);   // fixed-wait: a select event the restore would have let through lands within this
+            assert.strictEqual(listRows2(), LIB, "its items list never moved");
+            assert.isFalse(row2(C).classList.contains("wv-ctx-row"), "cue gone");
+            assert.notOk(doc._wvCollCtx || doc._wvCollMenuCtx || doc._wvCollPending, "the first tab's gesture state untouched");
+        }
+        finally {
+            try { T.select(first); } catch (e) {}
+            if (tab) {
+                try { T.close(tab.id); } catch (e) {}
+                // Zotero unregisters the closed tab's view at once and drops its deck child on a timeout (tabs.js close).
+                await wvT.waitFor(() => !win.ZoteroPane.getLibraryView(tab.id) && !doc.getElementById(tab.id), 8000);
+            }
+            try { await group.eraseTx(); } catch (e) {}
+            try { await cv.selectLibrary(Zotero.Libraries.userLibraryID); } catch (e) {}
+        }
+        // Closed (11.0-beta.7+: onLibraryViewUnload): its listeners went with it, the document's included.
+        if (g2 && wvT.lib().wvLibraryViewHooks()) {
+            assert.isFalse(listenerOn(doc, g2.onCommand) || listenerOn(doc, g2.settle), "its document listeners are off");
+            assert.isFalse(listenerOn(pane2, g2.onRightDown), "and its pane's");
+            assert.isNotOk(wv._wvViewMarksOf(pane2) && wv._wvViewMarksOf(pane2)._wvCollTreeWired, "its marks are gone");
+        }
     });
 
     it("the new window lands on the asked-for collection", async function () {

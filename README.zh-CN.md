@@ -2,11 +2,11 @@
 
 [English](README.md) · 简体中文
 
-在 Zotero PDF 的页码、选区、批注与 Obsidian 阅读笔记之间双向跳转。本项目基于 mjthoraval 及贡献者的 [Weavero v1.1.0](https://github.com/mjthoraval/Weavero/tree/v1.1.0) 开发。
+在 Zotero PDF 的页码、选区、批注与 Obsidian 阅读笔记之间双向跳转。本项目基于 mjthoraval 及贡献者的 [Weavero v1.3.10](https://github.com/mjthoraval/Weavero/tree/v1.3.10) 开发。
 
 ## 安装
 
-1. 使用 Zotero 9 或 10 桌面版。
+1. 使用 Zotero 9、10 或 11 桌面版。
 2. 在「工具 → 插件」中，先停用原版 Weavero 或此前的个人测试版。两个版本共用 Weavero 设置和阅读器集成。
 3. 下载 [weavero-obsidian.xpi](https://github.com/zhibird/Weavero/releases/latest/download/weavero-obsidian.xpi)，拖进插件窗口，或选择 **Install Plugin From File…**。
 4. 在「设置 → Weavero → Links & Relations」中选择 **Inline**，开启 **App links**，再在 **App Link Schemes** 中开启 **obsidian://**。
@@ -48,4 +48,4 @@
 
 ## 源码与许可证
 
-本项目使用 [AGPL-3.0](LICENSE)。原版的过滤器、书签和阅读器功能见 [上游文档](https://github.com/mjthoraval/Weavero/tree/v1.1.0)。本版本的安装包见 [GitHub Releases](https://github.com/zhibird/Weavero/releases)。
+本项目使用 [AGPL-3.0](LICENSE)。原版的过滤器、书签和阅读器功能见 [上游文档](https://github.com/mjthoraval/Weavero/tree/v1.3.10)。本版本的安装包见 [GitHub Releases](https://github.com/zhibird/Weavero/releases)。

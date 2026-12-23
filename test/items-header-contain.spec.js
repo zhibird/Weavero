@@ -1,4 +1,4 @@
-/* global describe, it, before, after, assert, Zotero */
+/* global describe, it, before, after, assert, Zotero, wvT */
 
 // The items-list header must not size the centre pane (MJT 2026-09-11).
 //
@@ -63,7 +63,7 @@ describe("Weavero — items-list header contributes no intrinsic width", () => {
     // resizer clamps at the model value and never reads CSS, and a floor
     // without its model twin let a drag squeeze every other column
     // (real-drag trace, same day).
-    it("the first column's minimum is Zotero's plus its icon area, in CSS and in the model", () => {
+    it("the first column's minimum is Zotero's plus its icon area, in CSS and in the model", async () => {
         const hf = hdr.firstElementChild;
         assert.isOk(hf && hf.classList.contains("cell"), "header first cell");
         assert.equal(win.getComputedStyle(hf).minWidth, "66px");
@@ -76,9 +76,15 @@ describe("Weavero — items-list header contributes no intrinsic width", () => {
         for (const o of others) {
             assert.equal(win.getComputedStyle(o).minWidth, "30px", "other flexible columns untouched: " + o.className);
         }
+        // The model minimum comes back AFTER a column rebuild (filter.ts
+        // _wvPatchFirstColumnMinWidth: the `_resetColumns` wrap re-patches once
+        // Zotero's rebuild has resolved), so it is waited for, never read on the
+        // spot: the 1.3.8 CI's macOS beta runner read `undefined` right after the
+        // previous spec put its columns back (2026-12-19). Never there: still red.
+        await wvT.waitFor(() => { const f = visible()[0]; return !!f && f.minWidth === 50; }, 3000, 20);
         const first = visible()[0];
         assert.isOk(first, "a first visible column");
-        assert.equal(first.minWidth, 50, "model minimum of the first column: 50 + 16 = the 66px floor");
+        assert.equal(first.minWidth, 50, "model minimum of the first column: 50 + 16 = the 66px floor (" + (first && first.dataKey) + ")");
         assert.equal(cols().filter(c => c._wvMinWidthPatched).length, 1, "exactly one column carries it");
     });
 
@@ -106,6 +112,28 @@ describe("Weavero — items-list header contributes no intrinsic width", () => {
         assert.equal(visible()[0].dataKey, a.dataKey, "order restored");
         assert.equal(a.minWidth, 50, "the minimum came back with it");
         assert.isNotOk(b._wvMinWidthPatched, "and left the other column");
+    });
+
+    // The pair outlives the filter being switched off and on: the CSS floor is
+    // in the main stylesheet, on whatever the Filters switches say. Until
+    // 1.3.0-beta.2 the filter's switch-off teardown took the model minimum
+    // away and its setup did not put it back (the view's other wraps stay
+    // until destroy, so the setup found them in place), and while Filters were
+    // off the first column had the CSS floor alone -- the over-constrained drag
+    // above. CI 2026-11-28: red whenever item-count-card.spec.js, which flips
+    // the Sort and Filters master, ran just before this file.
+    it("the minimum stays while the filter is switched off, and after it is switched on again", async function () {
+        const first = () => visible()[0];
+        assert.equal(first().minWidth, 50, "fixture: the first column carries the minimum");
+        for (const key of ["weavero.enableFilters", "weavero.enableItemsTreeFilter"]) {
+            await wvT.withPref(key, false, async () => {
+                await tick(60);
+                assert.equal(first().minWidth, 50, key + " off: the CSS floor stays, and so does its model twin");
+            });
+            await tick(60);
+            assert.equal(first().minWidth, 50, key + " on again: the model minimum is there");
+            assert.equal(cols().filter(c => c._wvMinWidthPatched).length, 1, key + " on again: exactly one column carries it");
+        }
     });
 
     // Named diagnostics: this guard read 0 px in three full runs after the

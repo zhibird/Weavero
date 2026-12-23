@@ -23,6 +23,8 @@
 // Mixed onto WeaveroPlugin.prototype from src/index.ts via defineProperties.
 
 import { wvHtmlEl } from "../lib/dom";
+import { wvStr } from "../lib/l10n";
+import { wvDataColor } from "../lib/style";
 import { wvListener } from "../lib/listen";
 import { wvLivePlugin } from "../lib/live";
 import { WV_BL_ICON_CONTEXT, wvBlAttFile, wvBlDrawSegs } from "./backlinks";
@@ -363,13 +365,13 @@ class _CountPopupsMixin {
     }
 
     _wvCountTitle(kind: WvCountKind, n: number, win?: any): string {
-        const pl = n === 1 ? "" : "s";
-        if (kind === "tags-manual") return n + (this._wvCountTagsSplit(win) ? " Manual Tag" : " Tag") + pl;
-        if (kind === "tags-auto") return n + " Automatic Tag" + pl;
-        if (kind === "backlinks") return n + " Backlink" + pl;
-        if (kind === "links") return n + " Item Link" + pl;   // the section's and column's name (2026-10-30)
-        if (kind === "extlinks") return n + " External Link" + pl;
-        return n + " Related";
+        const args = { count: n };
+        if (kind === "tags-manual") return wvStr(this._wvCountTagsSplit(win) ? "weavero-count-title-manual-tags" : "weavero-count-title-tags", args);
+        if (kind === "tags-auto") return wvStr("weavero-count-title-auto-tags", args);
+        if (kind === "backlinks") return wvStr("weavero-count-title-backlinks", args);
+        if (kind === "links") return wvStr("weavero-count-title-item-links", args);   // the section's and column's name (2026-10-30)
+        if (kind === "extlinks") return wvStr("weavero-count-title-ext-links", args);
+        return wvStr("weavero-count-related", args);
     }
 
     /** Zotero's icon for an item in a popup row (annotations by type and
@@ -380,7 +382,8 @@ class _CountPopupsMixin {
             if (item.isAnnotation && item.isAnnotation()) {
                 const t = item.annotationType || "highlight";
                 const el = self._makeChromeIcon(doc, "chrome://zotero/skin/16/universal/annotate-" + (t === "image" ? "area" : t) + ".svg", "annotation-icon wv-rel-icon");
-                if (item.annotationColor) el.style.fill = item.annotationColor;
+                const fill = wvDataColor(item.annotationColor);
+                if (fill) el.style.fill = fill;
                 return el;
             }
             const name = (typeof item.getItemTypeIconName === "function") ? item.getItemTypeIconName(true) : "document";
@@ -409,14 +412,17 @@ class _CountPopupsMixin {
         return icon;
     }
 
-    /** Open a related item from a list of them: in a new window when asked
-     *  (Shift+click, a middle click or Shift+Enter -- MJT 2026-10-26, "Also
-     *  from the popups"), an annotation in the reader, anything else
-     *  selected in the library. */
-    async _wvCountOpenItem(it: any, newWindow = false) {
+    /** Open a related item from a list of them, where the gesture says
+     *  (open-where.ts, MJT 2026-11-17): Ctrl/Cmd+click or Ctrl/Cmd+Enter beside
+     *  the tab the list is in, Shift+click or Shift+Enter a new window (MJT
+     *  2026-10-26, "Also from the popups"), a middle click a tab in the
+     *  background; plain, or when the gesture cannot apply, an annotation in the
+     *  reader and anything else selected in the library. `from`: the row. */
+    async _wvCountOpenItem(it: any, where: any = "here", from?: any) {
         const self: any = this;
         let opened = false;
-        if (newWindow) { try { opened = await self._wvOpenItemInNewWindow(it); } catch (er) {} }
+        if (where === true) where = "window";
+        if (where && where !== "here") { try { opened = await self._wvOpenTarget(null, { item: it }, where, from); } catch (er) {} }
         try { if (!opened && it.isAnnotation && it.isAnnotation()) opened = await self._openAnnotationInReader(it); } catch (er) {}
         if (!opened) { try { self._navigateToItem(it); } catch (er) {} }
     }
@@ -429,10 +435,10 @@ class _CountPopupsMixin {
      *  whose text the file pushed out of view. */
     _wvCountSourceLabel(src: any, item: any): string {
         try {
-            if (src.id === item.id) return "This item";
-            if (src.isAnnotation && src.isAnnotation()) return src.getDisplayTitle() || "Annotation";
-            if (src.isNote && src.isNote()) return src.getNoteTitle() || "Note";
-            return src.getDisplayTitle() || "(untitled)";
+            if (src.id === item.id) return wvStr("weavero-count-this-item");
+            if (src.isAnnotation && src.isAnnotation()) return src.getDisplayTitle() || Zotero.ItemTypes.getLocalizedString("annotation");
+            if (src.isNote && src.isNote()) return src.getNoteTitle() || Zotero.ItemTypes.getLocalizedString("note");
+            return src.getDisplayTitle() || wvStr("weavero-common-untitled");
         }
         catch (e) { return ""; }
     }
@@ -444,7 +450,7 @@ class _CountPopupsMixin {
     _wvCountHeadChip(doc: any, head: any, src: any, item: any): string {
         try {
             if (!src || !src.isAnnotation || !src.isAnnotation() || (item && src.id === item.id)) return "";
-            const file = wvBlAttFile(src), pl = src.annotationPageLabel ? "p. " + src.annotationPageLabel : "";
+            const file = wvBlAttFile(src), pl = src.annotationPageLabel ? wvStr("weavero-count-page", { page: String(src.annotationPageLabel) }) : "";
             if (!file && !pl) return "";
             const chip = wvHtmlEl(doc, "span", "wv-count-group-chip", undefined, head);
             if (file) wvHtmlEl(doc, "span", "wv-count-group-file", file, chip);
@@ -547,6 +553,9 @@ class _CountPopupsMixin {
             // The library's assigned tag colours (name -> { color, position }).
             let tagColors: any = null;
             try { if (kind !== "related") tagColors = Zotero.Tags.getColors(item.libraryID); } catch (e) { tagColors = null; }
+            // Once per popup, not per row.
+            const untitled = wvStr("weavero-common-untitled");
+            const tagTip = (kind === "tags-manual" || kind === "tags-auto") ? wvStr("weavero-count-tag-filter-tip") : "";
             for (const g of groups) {
                 const box = wvHtmlEl(doc, "div", "wv-count-group", undefined, list);
                 if (!flat) {
@@ -566,26 +575,28 @@ class _CountPopupsMixin {
                     row.setAttribute("tabindex", "0");
                     if (kind === "related") {
                         row.appendChild(this._wvCountItemIcon(doc, win, ent));
-                        let t = "(untitled)";
+                        let t = untitled;
                         try { t = ent.getDisplayTitle() || t; } catch (e) {}
                         wvHtmlEl(doc, "span", "wv-rel-title", t, row);
                         // Both ends with their lineage on a rest or keyboard
                         // focus, the press's effect in its foot -- no native
                         // tooltip over it (MJT 2026-10-30, the Related card).
                         const own = g.source;
-                        self._wvBlCardHover(row, "relCard", (lp: any) => lp._wvRelCardShow(row, own, ent, "Click: open in library · Shift+click: new window"));
-                        // Shift+click, a middle click or Shift+Enter: a new
-                        // window (MJT 2026-10-26, "Also from the popups"),
-                        // else the plain action when nothing opens there.
-                        const activate = async (e: any, newWindow = false) => {
+                        self._wvBlCardHover(row, "relCard", (lp: any) => lp._wvRelCardShow(row, own, ent, wvStr("weavero-open-card-foot-library", { platform: Zotero.isMac ? "mac" : "other" }, null)));
+                        // Where it opens (open-where.ts): the click's or
+                        // Enter's modifiers, the middle button a background
+                        // tab; the plain action when nothing opens there.
+                        const activate = async (e: any, whereArg?: any) => {
+                            const where = whereArg || self._wvOpenWhere(e);
+                            if (where === null) return;   // macOS Control+click
                             try { e.stopPropagation(); e.preventDefault(); } catch (er) {}
-                            await this._wvCountOpenItem(ent, newWindow || !!(e && e.shiftKey));
+                            await this._wvCountOpenItem(ent, where, row);
                             close();
                         };
                         row.addEventListener("click", (e: any) => activate(e));
                         row.addEventListener("mousedown", (e: any) => { if (e.button === 1) e.preventDefault(); });
-                        row.addEventListener("auxclick", (e: any) => { if (e.button === 1) activate(e, true); });
-                        row.addEventListener("keydown", (e: any) => { if (e.key === "Enter" || e.key === " ") activate(e); });
+                        row.addEventListener("auxclick", (e: any) => { if (e.button === 1) activate(e, "background"); });
+                        row.addEventListener("keydown", (e: any) => { if (e.key === "Enter") activate(e); else if (e.key === " ") activate(e, "here"); });
                         row.addEventListener("contextmenu", (e: any) => {
                             e.preventDefault(); e.stopPropagation();
                             // Kept open under the menu, as the relations popup
@@ -623,7 +634,7 @@ class _CountPopupsMixin {
                         row.appendChild(this._wvCountTagIcon(doc, ent, tagColors));
                         const label = wvHtmlEl(doc, "span", "wv-rel-title", String(ent.tag), row);
                         if (tagColors && tagColors.get(String(ent.tag))) label.style.fontWeight = "600";
-                        row.title = "Filter the list by this tag";
+                        row.title = tagTip;
                         const activate = (e: any) => {
                             try { e.stopPropagation(); e.preventDefault(); } catch (er) {}
                             close();
@@ -634,7 +645,7 @@ class _CountPopupsMixin {
                     }
                 }
             }
-            if (!total) wvHtmlEl(doc, "div", "wv-rel-empty", "Nothing here any more.", list);
+            if (!total) wvHtmlEl(doc, "div", "wv-rel-empty", wvStr("weavero-count-empty"), list);
         }
         panel.appendChild(container);
 

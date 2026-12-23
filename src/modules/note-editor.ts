@@ -19,10 +19,12 @@ import { URL_SCHEMES } from "./url";
 import { wvWhenWindowLoaded, wvHtmlEl } from "../lib/dom";
 import { wvOutsideClick, wvReachableDocs, wvDismissOff } from "../lib/dismiss";
 import { wvListen, wvUnlisten } from "../lib/listen";
+import { wvLivePlugin } from "../lib/live";
 import { wvMainWins } from "../lib/windows";
 import { wvCloneFor } from "../lib/xray";
 import { wvLinkVars } from "../lib/links";
 import { wvL10n, wvStr, wvAttr, wvDataLabel, wvZoteroLabel, wvZoteroText } from "../lib/l10n";
+import { wvTabSessionErrText } from "../lib/tab-session";
 
 class _NoteEditorMixin {
     [k: string]: any;
@@ -271,7 +273,9 @@ class _NoteEditorMixin {
      *  colouring: zotero:// → enableZoteroLinks, http(s):// → enableInlineUrls,
      *  app schemes → enableAppLinks + the per-scheme tickbox. When a scheme's
      *  toggle is OFF, Weavero steps aside and the native popup-then-click works.
-     *  Unknown schemes keep the default takeover. */
+     *  A scheme Weavero does not know is never taken over: Zotero's own popup
+     *  shows it first, as it would without Weavero (security review
+     *  2026-11-22: a single click opened it). */
     _noteTakeoverForHref(href) {
         try {
             const h = String(href || "").trim();
@@ -281,14 +285,14 @@ class _NoteEditorMixin {
                 catch (e) { return true; }
             };
             if (/^zotero:\/\//i.test(h)) return on("enableZoteroLinks");
-            if (/^https?:\/\//i.test(h)) return on("enableInlineUrls");
+            if (/^https?:\/\//i.test(h) || /^www\./i.test(h)) return on("enableInlineUrls");
             for (const def of URL_SCHEMES) {
                 if (h.toLowerCase().startsWith((def.name + def.sep).toLowerCase())) {
                     return on("enableAppLinks") && on(def.pref);
                 }
             }
-            return true;
-        } catch (e) { return true; }
+            return false;
+        } catch (e) { return false; }
     }
 
     /** Per-`<note-editor>` setup. CSS-only approach — we inject our
@@ -303,8 +307,9 @@ class _NoteEditorMixin {
     /** Inject the bundled ProseMirror decoration-plugin script into the note
      *  editor iframe (PAGE compartment) so bare URLs render clickable without
      *  editing the note. `Decoration` can't be built from chrome (Xray), so we
-     *  eval a version-matched bundle (note-editor-inject.js) in the iframe's
-     *  own compartment -- the same tactic Better Notes uses. The script is
+     *  run a version-matched bundle (note-editor-inject.js) in the iframe's
+     *  own compartment (`_wvNoteInjectLoad`: no eval, the note-editor CSP of
+     *  Zotero 10.0.10 and 11.0-beta.8 refuses it). The script is
      *  idempotent per view. Colour + click are handled Weavero-side (CSS on
      *  `.wv-note-linkified`, click on `[data-wv-href]`). */
     async _wvInstallNoteLinkify(iframe) {
@@ -386,8 +391,7 @@ class _NoteEditorMixin {
                         } catch (e) {}
                         return r;
                     }
-                    const pageWin = (Components as any).utils.waiveXrays(iwin);
-                    return String(pageWin.eval((this as any)._wvNoteInjectCode));
+                    return this._wvNoteInjectLoad(iwin);
                 } catch (e: any) { return "chrome-err: " + (e && e.message); }
             };
             // The outline and the folds read the page's heading code, which
@@ -454,12 +458,72 @@ class _NoteEditorMixin {
                     landed(r);
                     return;
                 }
-                if (r.indexOf("chrome-err") === 0) return;   // window gone
+                // The window went away, or neither loader could run the
+                // bundle. Said once per reason: until 2026-12-04 this stop
+                // was silent, and every page-side note feature was off on
+                // 11.0-beta.8 with nothing in the debug output.
+                if (r.indexOf("chrome-err") === 0) { this._wvNoteInjectStopLog(r); return; }
             }
             } finally { try { (iframe as any)._wvLinkifyPolling = false; } catch (_) {} }
         } catch (e) {
             this._dbg("[Weavero] _wvInstallNoteLinkify err: " + e);
         }
+    }
+
+    /** Run the inject bundle in the note-editor page's own realm; what the
+     *  loader returns, as a string ("undefined" for this bundle with either
+     *  loader: the install itself is the next attempt's, which finds
+     *  `__wvInstallNoteLinkify` defined). Zotero 11.0-beta.8 gives editor.html a
+     *  Content-Security-Policy without 'unsafe-eval' (note-editor a17b7c5,
+     *  zotero 1c1c07c0b; Zotero's own eval there became a wrappedJSObject
+     *  call), and so does Zotero 10.0.10, stable (note-editor 2a79d175, its
+     *  cherry-pick), and the page refuses an eval() even when chrome calls it
+     *  through the waived window: every page-side note feature (folds, the
+     *  outline, heading links, bare-URL links, link to citation) was off on
+     *  beta.8 (mjt gate mt164, 2026-12-04) and on 10.0.10. loadSubScript
+     *  into the waived window compiles the file in the page's realm with no
+     *  eval for the CSP to refuse, its globals land on the page's window as
+     *  eval's did, and it runs on Zotero 10 too (spike nedcsp, 2026-12-04, on
+     *  10.0.8 and 11.0-beta.8; on beta.8 the page's eval and Function are
+     *  refused by the CSP, a data: URL subscript throws and a script element
+     *  never runs; a Sandbox with the page as prototype runs on both, but in a
+     *  realm of its own, not the page's). The eval stays as the fallback
+     *  where the subscript load throws: Zotero 10 up to 10.0.9 and 11 up to
+     *  beta.7 have no CSP on the page. `_wvNoteInjectVia` says which one ran.
+     *  Guard: test/note-editor-csp.spec.js. */
+    _wvNoteInjectLoad(iwin) {
+        const Cu = Components.utils;
+        const page = Cu.waiveXrays(iwin);
+        let subErr = "";
+        try {
+            const url = String(this._rootURI || "") + "note-editor-inject.js";
+            const r = Services.scriptloader.loadSubScriptWithOptions(url, { target: page, ignoreCache: true });
+            this._wvNoteInjectVia = "subscript";
+            return String(r);
+        }
+        catch (e) {
+            subErr = wvTabSessionErrText(e);
+        }
+        try {
+            const r = page.eval(String(this._wvNoteInjectCode || ""));
+            this._wvNoteInjectVia = "eval";
+            return String(r);
+        }
+        catch (e) {
+            throw new Error("subscript: " + subErr + "; eval: " + wvTabSessionErrText(e));
+        }
+    }
+
+    /** The install poller stops at a "chrome-err" answer. Say why in the
+     *  debug output, once per reason. */
+    _wvNoteInjectStopLog(reason: string) {
+        try {
+            const seen: Set<string> = this._wvNoteInjectStops || (this._wvNoteInjectStops = new Set());
+            if (seen.has(reason)) return;
+            seen.add(reason);
+            Zotero.debug("[Weavero] note editor bundle not installed, stopped: " + reason);
+        }
+        catch (_) {}
     }
 
     /** After a "Show:" scheme toggle OR the master "Editor" toggle changes,
@@ -589,22 +653,65 @@ class _NoteEditorMixin {
                     // (its toggle is off) sets the body class, so the blanket
                     // popup-hide CSS skips it and the native popup shows; on-scheme
                     // links (and non-links) clear it so the popup stays hidden.
+                    // A press INSIDE that popup (its Unlink and Edit buttons, its
+                    // address, the edit field) leaves the flag as it is: the
+                    // press is on no link, and clearing the flag hid the popup
+                    // under the press, so the click never reached the button
+                    // (issue #90, 2026-12-17: Unlink and Edit did nothing).
+                    let inPopup = false;
                     try {
+                        let t = e.target;
+                        if (t && t.nodeType === 3) t = t.parentNode;
+                        inPopup = !!(t && t.closest && t.closest(".popup.link-popup"));
+                    } catch (er) {}
+                    if (!inPopup) try {
                         const a = findAnchor(e);
                         const href = hrefOf(a);
                         const takeover = !!a && this._noteTakeoverForHref(href);
                         idoc.body.classList.toggle("wv-note-native-link", !!a && !takeover);
                     } catch (er) {}
-                    swallowLeft(e);
+                    swallowLeft(e) || swallowMiddle(e);
                 };
-                const onMouseDown   = (e) => { swallowLeft(e); };
-                const onMouseUp     = (e) => { swallowLeft(e); };
-                const onAuxClick    = (e) => { swallowLeft(e); };  // button-1/middle
+                // The middle button on a link: a new tab in the background
+                // (open-where.ts), its press taken -- no autoscroll, no paste.
+                const swallowMiddle = (e) => {
+                    if (e.button !== 1) return null;
+                    const a = findAnchor(e);
+                    if (!a || !this._noteTakeoverForHref(hrefOf(a))) return null;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+                    return a;
+                };
+                // Where a link opens (open-where.ts): plain here, Ctrl/Cmd
+                // beside the note (Zotero's own Ctrl/Cmd+click only opens it,
+                // note-editor link.js), Shift a new window, the middle button a
+                // background tab. A web or app link goes to its browser or app
+                // whatever is held.
+                const openLink = (a, where) => {
+                    const href = hrefOf(a);
+                    if (!href) return;
+                    const lp: any = wvLivePlugin();
+                    if (!lp) return;
+                    if (where === "here" || !/^zotero:\/\//i.test(href)) { lp._launchURL(href); return; }
+                    let host: any = null;
+                    try { const tw = iwin && iwin.browsingContext && iwin.browsingContext.topChromeWindow; if (tw && tw.Zotero_Tabs) host = tw; } catch (er) {}
+                    Promise.resolve(lp._wvOpenTarget(host, { url: href }, where, iframe)).catch(() => {});
+                };
+                const onMouseDown   = (e) => { swallowLeft(e) || swallowMiddle(e); };
+                const onMouseUp     = (e) => { swallowLeft(e) || swallowMiddle(e); };
+                const onAuxClick    = (e) => {
+                    swallowLeft(e);
+                    const a = swallowMiddle(e);
+                    if (a) openLink(a, "background");
+                };
                 const onClick = (e) => {
                     const a = swallowLeft(e);
                     if (!a) return;   // off-scheme (toggle off) → native click/popup
-                    const href = hrefOf(a);
-                    if (href) this._launchURL(href);
+                    const lp: any = wvLivePlugin();
+                    const where = lp ? lp._wvOpenWhere(e) : "here";
+                    if (where === null) return;   // macOS Control+click: the link menu
+                    openLink(a, where);
                 };
 
                 // Right-click on `<a>` → custom menu. Right-click
@@ -665,13 +772,28 @@ class _NoteEditorMixin {
                     if (cardTimer) { try { iwin.clearTimeout(cardTimer); } catch (err) {} cardTimer = null; }
                     if (cardNode) { const n = cardNode; cardNode = null; try { this._wvLkHoverCardHide(n); } catch (err) {} }
                 };
+                // A node is claimed (its tooltip put away) only when it has a
+                // card: a link the card cannot show -- a collection gone, a
+                // saved search, a library, an address the index does not
+                // read -- keeps its address tooltip. Until
+                // 1.3.0-trial1202.15 every zotero:// node was claimed, and a
+                // collection link showed nothing at all (MJT 2026-12-04).
+                // The node last found without a card, not asked again while
+                // the pointer stays on it (every move would look it up).
+                let cardNone: Element | null = null;
                 const cardMove = (e) => {
                     // The Item Links switch off: no card node, the link's
                     // tooltip as before (MJT 2026-11-03).
-                    const cn = this._wvLkCardOn() ? this._wvLkHoverNode(e.target) : null;
+                    const raw = this._wvLkCardOn() ? this._wvLkHoverNode(e.target) : null;
+                    if (raw !== cardNone) cardNone = null;
+                    const cn = raw && raw !== cardNone ? raw : null;
                     if (cn === cardNode) return !!cn;
                     cardHide();
                     if (!cn) return false;
+                    let has = false;
+                    try { has = this._wvLkHoverHasCard(cn, noteEditorEl.item); } catch (err) {}
+                    if (!has) { cardNone = cn; return false; }
+                    cardNone = null;
                     cardNode = cn;
                     cardTimer = iwin.setTimeout(() => {
                         cardTimer = null;
@@ -1342,14 +1464,14 @@ class _NoteEditorMixin {
             return { row, input };
         };
 
-        const textRow = makeRow("Text", initText);
-        const urlRow  = makeRow("URL",  initUrl);
+        const textRow = makeRow(wvStr("weavero-note-link-edit-text"), initText);
+        const urlRow  = makeRow(wvStr("weavero-note-link-edit-url"),  initUrl);
         overlay.appendChild(textRow.row);
         overlay.appendChild(urlRow.row);
 
         const btns = wvHtmlEl(idoc, "div", "buttons");
-        const cancelBtn = wvHtmlEl(idoc, "button", undefined, "Cancel");
-        const applyBtn = wvHtmlEl(idoc, "button", undefined, "Apply");
+        const cancelBtn = wvHtmlEl(idoc, "button", undefined, wvStr("weavero-common-cancel"));
+        const applyBtn = wvHtmlEl(idoc, "button", undefined, wvStr("weavero-note-link-edit-apply"));
         applyBtn.className = "apply";
         btns.appendChild(cancelBtn);
         btns.appendChild(applyBtn);

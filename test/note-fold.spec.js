@@ -130,9 +130,20 @@ describe("Weavero — note heading folding", function () {
         }, 5000);
         expect(saved, "fold entry for the note, in its last state").to.be.ok;
         expect(saved.map((e) => e.t)).to.deep.equal(["Alpha child"]);
-        await wvT.sleep(800);   // the store's write debounce
+        // The store's write debounce, then the write itself: on a slow runner the
+        // file still held the state before, 800 ms after the memory state was
+        // right (CI 2026-11-13: macOS beta three times, Windows beta once). Read
+        // until the file carries the last state, 10 s at most; a write that
+        // never comes still fails below.
         const file = PathUtils.join(Zotero.DataDirectory.dir, "weavero", "note-view.json");
-        const onDisk = JSON.parse(await IOUtils.readUTF8(file));
+        let onDisk = null;
+        for (let i = 0; i < 50; i++) {
+            await wvT.sleep(200);
+            try { onDisk = JSON.parse(await IOUtils.readUTF8(file)); } catch (e) { onDisk = null; }
+            const d = onDisk && onDisk.folds && onDisk.folds[key];
+            if (d && d.length === 1 && d[0].t === "Alpha child") break;
+        }
+        expect(onDisk, "note-view.json read").to.be.ok;
         expect(onDisk.producer).to.equal("weavero");
         expect(onDisk.folds[key], "written to note-view.json").to.deep.equal(saved);
         await ZP.selectItem(other.id);
@@ -150,7 +161,7 @@ describe("Weavero — note heading folding", function () {
         // Both steps run IN the page: a node handed to a chrome callback by
         // content code is an Xray, whose prototype getters (isText) read
         // undefined (the first run found no position this way).
-        const pos = Components.utils.waiveXrays(ed.f.contentWindow).eval(
+        const pos = wvT.pageEval(ed.f.contentWindow,
             "(function () { const v = window._currentEditorInstance._editorCore.view; let pos = -1;"
             + " v.state.doc.descendants((n, p) => { if (pos < 0 && n.isText && n.text.includes('child body')) pos = p + 2; });"
             + " if (pos > 0) v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, pos)));"
@@ -391,9 +402,20 @@ describe("Weavero — note list folding", function () {
             return li && li.length === 1 && li[0].t === "Imaging" ? li : null;
         }, 5000);
         expect(saved, "one list entry, Imaging").to.be.ok;
-        await wvT.sleep(800);   // the store's write debounce
+        // The store's write debounce, then the write itself: on a slow runner the
+        // file still held the state before, 800 ms after the memory state was
+        // right (CI 2026-11-13: macOS beta three times, Windows beta once). Read
+        // until the file carries the last state, 10 s at most; a write that
+        // never comes still fails below.
         const file = PathUtils.join(Zotero.DataDirectory.dir, "weavero", "note-view.json");
-        const onDisk = JSON.parse(await IOUtils.readUTF8(file));
+        let onDisk = null;
+        for (let i = 0; i < 50; i++) {
+            await wvT.sleep(200);
+            try { onDisk = JSON.parse(await IOUtils.readUTF8(file)); } catch (e) { onDisk = null; }
+            const d = onDisk && onDisk.folds && onDisk.folds[key];
+            if (d && JSON.stringify(d.filter((e) => e && e.k === "li")) === JSON.stringify(saved)) break;
+        }
+        expect(onDisk, "note-view.json read").to.be.ok;
         expect((onDisk.folds[key] || []).filter((e) => e.k === "li"), "written to note-view.json").to.deep.equal(saved);
         await ZP.selectItem(other.id);
         await wvT.sleep(500);
@@ -406,7 +428,7 @@ describe("Weavero — note list folding", function () {
 
     it("the caret landing inside a folded item opens it", async function () {
         expect(folded("Imaging") && !visible(paraByText("camera detail")), "precondition: Imaging folded").to.equal(true);
-        const pos = Components.utils.waiveXrays(ed.f.contentWindow).eval(
+        const pos = wvT.pageEval(ed.f.contentWindow,
             "(function () { const v = window._currentEditorInstance._editorCore.view; let pos = -1;"
             + " v.state.doc.descendants((n, p) => { if (pos < 0 && n.isText && n.text.includes('camera detail')) pos = p + 2; });"
             + " if (pos > 0) v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, pos)));"
@@ -518,8 +540,7 @@ describe("Weavero — note list folding", function () {
         // 1.0.0's state ({ folded, flash }, inject 10) outlived its plugin,
         // and the new one read its missing list part. Here the page's own
         // install runs over a 1.0.0-shaped plugin, as an update does.
-        const iw = Components.utils.waiveXrays(ed.f.contentWindow);
-        const swapped = String(iw.eval(
+        const swapped = String(wvT.pageEval(ed.f.contentWindow,
             "(function () { const v = window._currentEditorInstance._editorCore.view;"
             + " const fp = v.state.plugins.find((p) => p.spec && p.spec.__wvFold);"
             + " v.updateState(v.state.reconfigure({ plugins: v.state.plugins.filter((p) => p !== fp) }));"
@@ -536,7 +557,7 @@ describe("Weavero — note list folding", function () {
         press(itemByText("Methods"));
         expect(await wvT.waitFor(() => !folded("Methods") && visible(paraByText("methods second paragraph")), 5000),
             "and opens it again").to.equal(true);
-        const typed = String(iw.eval(
+        const typed = String(wvT.pageEval(ed.f.contentWindow,
             "(function () { const v = window._currentEditorInstance._editorCore.view; let pos = -1;"
             + " v.state.doc.descendants((n, p) => { if (pos < 0 && n.isText && n.text === 'Results') pos = p + n.nodeSize; });"
             + " try { v.dispatch(v.state.tr.insertText('!', pos)); } catch (e) { return 'threw: ' + e; }"

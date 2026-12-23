@@ -1,55 +1,80 @@
 ---
 layout: default
 title: "Weavero — a Zotero plugin for clickable annotation links, filters, bookmarks, and tabs"
-description: "Weavero is a free, open-source plugin for Zotero 7–10: clickable links in annotation comments and notes, a fast library filter pane, bookmarks, tab groups, no-reload window management, and more."
+description: "Connect your whole Zotero library for easier navigation in your research: follow a paper to its references and to the works that cite it, open cited papers from the citations in your PDFs, link notes and annotations to any item or page, and find your way with filters, bookmarks, outlines, tab groups and windows."
 ---
 
-**Weavero** is a free, open-source plugin for [Zotero](https://www.zotero.org) (7 to 10-beta) that layers convenience features on top of the standard library and reader: **clickable links in annotation comments and notes**, a fast **filter pane**, **bookmarks**, related-item tools, a structured tabs menu, **tab groups and window management**, and extra items-tree columns. Every feature is individually toggleable in Preferences.
+[![Zotero Plugins grade](https://zoteroplugins.org/badge/weavero.svg)](https://zoteroplugins.org/p/weavero)
+[![Tested on](https://img.shields.io/badge/Tested-Zotero%2011%20beta%20%C2%B7%2010.0-blue?logo=zotero&logoColor=red)](https://www.zotero.org/support/dev/zotero_11_for_developers/)
+[![CI](https://img.shields.io/github/actions/workflow/status/mjthoraval/Weavero/test.yml?branch=main&label=CI&logo=github)](https://github.com/mjthoraval/Weavero/actions/workflows/test.yml)
 
-- 📦 **[Download the latest release](https://github.com/mjthoraval/Weavero/releases/latest)** (`weavero.xpi`)
-- 💻 **[Source code on GitHub](https://github.com/mjthoraval/Weavero)** (AGPL-3.0, same license as Zotero)
-- 🐛 **[Report an issue](https://github.com/mjthoraval/Weavero/issues)**
+[![Latest release](https://img.shields.io/github/v/release/mjthoraval/Weavero?label=Release&color=blue)](https://github.com/mjthoraval/Weavero/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/mjthoraval/Weavero/latest/total?color=brightgreen)](https://github.com/mjthoraval/Weavero/releases)
+[![License](https://img.shields.io/github/license/mjthoraval/Weavero?label=License&color=lightgrey)](https://github.com/mjthoraval/Weavero/blob/main/LICENSE)
 
-## Clickable links in annotations and notes
+Connect your whole Zotero library for easier navigation in your research: follow a paper to its references and to the works that cite it, open cited papers from the citations in your PDFs, link notes and annotations to any item or page, and find your way with filters, bookmarks, outlines, tab groups and windows. A plugin for Zotero 10 and 11; every feature can be turned off in Settings.
 
-URLs, `zotero://` links, and optional app schemes (`obsidian://`, `vscode://`, and 15 more) become clickable in annotation comments and notes — across the items tree, item pane, reader sidebar, and in-PDF popups. Inline or icon-and-popup display, colour-coded by link kind, with inline markdown. Right-click menus add **Copy Item / Collection / Search Link** and **Copy Link to This Page / Location / Selected Text** in the reader — all standard `zotero://` links that work without the plugin.
+**Install:** download `weavero.xpi` from the [latest release](https://github.com/mjthoraval/Weavero/releases/latest), then in Zotero: *Tools → Plugins → ⚙ → Install Plugin From File…*.
 
-![Reader sidebar with annotation comments containing clickable links](screenshots/08-annotation-links.png)
+Your PDFs are never modified; bookmarks stay on this computer (back up your Zotero data folder). Something wrong, or an idea? [How to report it](https://mjthoraval.github.io/Weavero/reporting), with or without AI.
 
-**Interlinked navigation** — Ctrl/Cmd-click an internal PDF/EPUB/snapshot link to follow it in a split pane, or Shift+click to follow it in a coupled second window, without losing your place.
+Why Weavero works the way it does: [Weavero's philosophy](https://mjthoraval.github.io/Weavero/philosophy).
 
-## Filter your library and reader
+## References and citations
 
-A funnel next to the search box opens a filter popup: annotation colour/type/comment, attachment and item type, *Has DOI / URL / Related / Links*, and multi-select tag, publication, author, and collection facets — with include/exclude, OR groups, and a removable chip bar above the items tree. A matching funnel in the reader filters the open document's annotations. A second funnel beside the reader sidebar's search box filters the **annotations pane** the same way — colour, type, tag, comment, person, date — while the document keeps every annotation, so ink strokes can leave the pane and stay on the page. Per document, or as a default for all of them (Use as Default replaces the default, Alt+click adds to it). Zotero's own colour and tag selector at the foot of the pane folds to a **handle**: click the pill to expand or collapse it (one state for every document, kept across restarts; a selection made before folding stays in force and turns the pill blue). The library's Tag Selector gets the same handle on its top edge, and *View → Layout → Tag Selector* follows it. Each handle has its own switch in Settings; off, the selector is Zotero's again. The funnel itself can be switched off there; the pane then follows the types ticked in Settings. Two marks: a green line under the funnel, and under the chips the default sets, says a default other than "show everything" exists (those chips are shown in every document, even one with nothing of that kind); a blue dot on the funnel says this document departs from the default, with its own filter on top of it or after Clear. The footer names the default wherever the document departs from it.
+In a PDF, every entry of the paper's reference list gets a mark: a green dot for a reference you have with its PDF, a blue dot for one without, a gray ring for one you do not have; a click on a ring opens the reference with a link to find it online. Zotero's citation popup carries the same marks and opens the references you have in a new tab, beside the paper or in a new window. A **References** section lists everything the paper cites, with where each one is cited in the text; **Citing Papers** lists the papers in your libraries that cite it. [More](https://mjthoraval.github.io/Weavero/features/references)
 
-![Items-tree filter popup](screenshots/06-items-filter.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/8-references-in-pdf-dark.png"><img src="screenshots/readme/8-references-in-pdf.png" width="729" alt="A paper's reference list in Zotero's reader: a green or blue dot beside each reference in the library, a gray ring beside the others, and one ring's card with Open in Browser"></picture>
 
-## Bookmarks
+<div class="shots"><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/1-citation-popup-dark.png"><img src="screenshots/readme/1-citation-popup.png" width="722" alt="A PDF in Zotero's reader: the citation popup over an in-text citation, with the cited works marked and a card for one of them"></picture></figure><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/2-references-cited-by-crop-dark.png"><img src="screenshots/readme/2-references-cited-by-crop.png" width="271" alt="The item pane's References and Citing Papers sections for one paper"></picture></figure></div>
 
-Bookmark items, collections, searches, and URLs from a collections-pane dropdown — and in-document locations (positions, pages, text passages, annotations) from a Bookmarks tab in the reader sidebar. Folders, drag-and-drop, search, filtering, and hover previews. Right-click the Bookmarks tab to show or hide the “p. N” labels for that document, the way the Outline tab does.
+## Links between notes, annotations and items
 
-## Reader outline
+Links in annotation comments and notes are clickable. Right-click to copy a `zotero://` link to an item, a collection or a page of a PDF; links made this way work without Weavero. The **Item Links** and **Backlinks** sections show what an item links to and what links to it. [More](https://mjthoraval.github.io/Weavero/features/links)
 
-The reader's Outline tab becomes editable: rename entries, add your own (text selections, page anchors, pinned spots), drag to reorder or nest, and switch between the document's original outline and your curated **Weavero outline**. The outline also **highlights the section you're currently reading** as you scroll — embedded, extracted, and Weavero outlines alike — marking the deepest entry visible in your tree without ever expanding or collapsing it for you. Entries show their page number; right-click the Outline tab to hide the numbers for one document, or turn them off globally in Preferences. Works in PDFs, EPUBs (the book's table of contents, scrolled or paginated) and web snapshots (built from the page's headings).
+<div class="shots"><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/3a-reading-note-dark.png"><img src="screenshots/readme/3a-reading-note.png" width="240" alt="A note with clickable links to an annotation and to a paper"></picture></figure><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/3-links-backlinks-dark.png"><img src="screenshots/readme/3-links-backlinks.png" width="274" alt="The linked paper's Backlinks section: the note and the annotation comment that link to it"></picture></figure></div>
+
+## Filters
+
+A funnel next to the search box filters the items list by annotation color, item and file type, tag, author, collection, *Has DOI* and more: click to include, Alt+click to exclude. Another funnel in the reader filters a document's annotations. [More](https://mjthoraval.github.io/Weavero/features/filters)
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/4-items-filter-dark.png"><img src="screenshots/readme/4-items-filter.png" width="677" alt="The items list's filter popup, with active filters shown as chips above the list"></picture>
+
+## Bookmarks and outlines
+
+The **Bookmarks Toolbar** at the top of the collections pane jumps to My Library, your group libraries and feeds, and holds the bookmarks you pin to it. In the reader, a Bookmarks tab keeps places in the document, and the Outline tab can be edited and marks the section you are reading. More: [bookmarks](https://mjthoraval.github.io/Weavero/features/bookmarks), [outline](https://mjthoraval.github.io/Weavero/features/outline)
+
+<div class="shots"><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/5-bookmarks-toolbar-dark.png"><img src="screenshots/readme/5-bookmarks-toolbar.png" width="344" alt="The Bookmarks Toolbar and its Bookmarks dropdown at the top of the collections pane"></picture></figure><figure class="shot"><picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/6-reader-outline-crop-dark.png"><img src="screenshots/readme/6-reader-outline-crop.png" width="240" alt="The reader's Outline tab beside a PDF, the section being read marked"></picture></figure></div>
 
 ## Tabs and windows
 
-Pinned tabs, named colour-coded **tab groups**, multi-select tabs, and a structured "List all tabs" menu grouped by library with per-library and file-type filters. Reader tabs **move or tear off to another window with no reload** — scroll position, zoom, and selection preserved. Separate reader windows can show the full item-details pane.
+Pinned tabs, named and colored tab groups, **Split View** (two tabs side by side; **Lock Tab** keeps one on its side), tab sessions, and reader windows with tabs of their own. A PDF moves to another window without reloading. [More](https://mjthoraval.github.io/Weavero/features/tabs-and-windows)
 
-![Two Zotero windows with pinned tabs, tab groups, and a reader window with an item pane](screenshots/09-tabs-and-windows.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="screenshots/readme/7-tabs-split-view-dark.png"><img src="screenshots/readme/7-tabs-split-view.png" width="880" alt="Zotero's main window with pinned tabs, a tab group and two PDFs in a split view"></picture>
 
-## Extras
+## And more
 
-Items-tree columns for annotation / tag / related counts, an *Added By* badge for annotations in group libraries with per-user colours, a Firefox-style hidden title bar, *Open in External Viewer*, a Plugins Manager with a search box (Ctrl+F), cards showing author, GitHub owner, version and last update, a remembered time frame for Recent Updates, its sidebar back on Zotero 11, in a normal resizable window, a *View → Layout* menu that follows the tab (the reader's Sidebar, Context Pane and colour/tag selector in a reader tab, the library's panes in the library tab), and a PDF outline text highlight.
+- **[Feeds](https://mjthoraval.github.io/Weavero/features/feeds)**: a Relevance column and sort, with why each item is relevant, and an In Library column.
+- **[Researchers](https://mjthoraval.github.io/Weavero/features/researchers)**: records of the researchers you follow, from ORCID, OpenAlex and other sources, with their academic family tree; **Citing My Work** lists the papers in your libraries that cite yours.
+- **[Notes](https://mjthoraval.github.io/Weavero/features/notes)**: an outline beside a note, fold arrows on headings and lists, links to a heading.
+- **[Default attachment](https://mjthoraval.github.io/Weavero/features/default-attachment)**: choose what a double-click on an item opens; stored as a tag, so it syncs.
+- **Languages**: English, French, German, Spanish, Italian and Simplified Chinese.
 
-## Install
+Every feature in detail: [Weavero documentation](https://mjthoraval.github.io/Weavero/features/). What changed in each version: [release notes](https://github.com/mjthoraval/Weavero/releases).
 
-1. Download the latest `weavero.xpi` from the [Releases page](https://github.com/mjthoraval/Weavero/releases/latest).
-2. In Zotero: `Tools → Plugins → ⚙ → Install Plugin From File…` → pick the XPI.
-3. Restart Zotero if prompted.
+## Support Weavero
 
-Weavero is also listed in the community [Zotero Addons](https://github.com/syt2/zotero-addons) plugin store — if you have that plugin installed, search for "Weavero" there.
+Weavero is free and open source. If it saves you time, you can support it: [Sponsor on GitHub](https://github.com/sponsors/mjthoraval) (one-time or monthly) or [Buy me a coffee on Ko-fi](https://ko-fi.com/mjthoraval) (a one-off tip, no account needed). Contributions go mostly toward the AI coding assistants used to build and maintain Weavero, plus testing and keeping pace with new Zotero releases. Thank you.
 
-## Safety and compatibility
+## Contribute
 
-Weavero never writes to or modifies your PDF files or attachments — it only layers UI on top of Zotero's standard views and keeps its own data in separate files. It is developed and tested against Zotero 10.0-beta; a few features rely on Zotero 10 APIs and may be unavailable on Zotero 9. See the [README](https://github.com/mjthoraval/Weavero#readme) for full feature documentation, the [filtering rules](https://github.com/mjthoraval/Weavero/blob/main/docs/filter-rules.md) for the filter logic, [compatibility.md](compatibility.md) for feature-by-version status on Zotero 9 vs 10, **[Developing Zotero plugins with AI](developing-with-ai)** for the from-scratch guide, the Weavero workflow, and ecosystem resources (the workflow's instruction files themselves are [published in the repo](https://github.com/mjthoraval/Weavero/tree/main/.claude)), and [TESTING.md](https://github.com/mjthoraval/Weavero/blob/main/TESTING.md) for how Weavero is tested (including the [performance protocol](https://github.com/mjthoraval/Weavero/tree/main/bench) and the [Windows taskbar overlay findings](taskbar-overlay-testing.md), which may interest other plugin developers).
+Contributions go through [Issues](https://github.com/mjthoraval/Weavero/issues) for now:
+
+- **Bugs and ideas**: [open an issue](https://github.com/mjthoraval/Weavero/issues/new/choose) and pick the form that fits. [How to report a problem](https://mjthoraval.github.io/Weavero/reporting) has a short path without AI, a prompt for AI chats, and a path for Claude Code and Codex users. Beta testers: *Settings → Weavero → Updates → Report a Beta Problem on GitHub* fills in your versions.
+- **Questions**: ask in [Q&A](https://github.com/mjthoraval/Weavero/discussions/categories/q-a).
+- **Code**: start with an issue, and offer your branch or failing test there. Please open a pull request only once we have agreed on it.
+- **Translations** are machine-assisted: corrections by native speakers are welcome, in an issue.
+
+## License
+
+[GNU Affero General Public License v3.0](https://github.com/mjthoraval/Weavero/blob/main/LICENSE), the same license as Zotero. Third-party code and icons: [THIRD-PARTY-NOTICES.md](https://github.com/mjthoraval/Weavero/blob/main/THIRD-PARTY-NOTICES.md). The screenshots show open-access papers from PLOS under CC BY: [credits](screenshots/readme/CREDITS.md).

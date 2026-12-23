@@ -16,6 +16,73 @@
 
 (function () {
     const tempFiles = [];
+    // The root `before` turned the saved-search folders on for a public beta.
+    // The trials the root hook switched on for this run (prefs-table.ts devOnly rows off by default on
+    // this build's version), cleared again at the end.
+    const trialsSet = [];
+
+    // ---- the machine's lag (MJT 2026-11-30, "design the tests so that it avoids this kind of problems") ----
+    // On a loaded machine (a gate running while the maintainer works, the runner at below-normal priority)
+    // the runner's Zotero stalls for seconds at a time. Every budget in the suite is wall-clock time --
+    // Mocha's timeouts, waitFor, sleep -- so a stall breaks them whatever the code under test does: the
+    // dev.118 Zotero 11 leg (2026-11-30) lost a search-box blur wait, then the root "after each" hook below
+    // (the memory probe, 10 s) and with it the WHOLE run: 389 of ~2,835 tests run. A heartbeat measures the
+    // stalls: an XPCOM timer every LAG_PERIOD ms (not a window timer: nothing throttles it in a background
+    // window), each tick's lateness beyond LAG_FLOOR ms counted as lag. Budgets then count healthy time only:
+    // a budget of `ms` during which the machine lost `lag` gets min(lag, (LAG_CAP - 1) * ms) more. A test
+    // that fails with LOAD_LAG_MS of lag or more is labelled "under load" and rerun alone at the end of the
+    // run (the root hooks after `runnerHooks` below).
+    const LAG_PERIOD = 250, LAG_FLOOR = 50, LAG_CAP = 4, LOAD_LAG_MS = 2000;
+    // The runner page's own timers, taken now: a spec that stubs or replaces the page's setTimeout later
+    // must not stop the harness's clocks.
+    const rawSetTimeout = globalThis.setTimeout.bind(globalThis);
+    const rawSleep = (ms) => new Promise((r) => rawSetTimeout(r, ms));
+    const lag = (() => {
+        const now = () => performance.now();
+        let total = 0, last = now();
+        /** @type {Array<[number, number]>} [end time, length] of each late tick, newest last. */
+        const stalls = [];
+        const tick = () => {
+            const t = now(), late = t - last - LAG_PERIOD;
+            last = t;
+            if (late > LAG_FLOOR) {
+                total += late;
+                stalls.push([t, late]);
+                if (stalls.length > 5000) stalls.splice(0, 1000);
+            }
+        };
+        let timer = null;
+        try {
+            const Ci = Components.interfaces;
+            timer = /** @type {any} */ (Components.classes["@mozilla.org/timer;1"]).createInstance(Ci.nsITimer);
+            timer.initWithCallback({ notify: tick }, LAG_PERIOD, Ci.nsITimer.TYPE_REPEATING_SLACK);
+        } catch (e) {
+            try { timer = setInterval(tick, LAG_PERIOD); } catch (e2) {}
+        }
+        // The stall in progress: a check that runs right after a synchronous stall, before the heartbeat's
+        // late tick, still sees it.
+        const pending = () => { const p = now() - last - LAG_PERIOD; return p > LAG_FLOOR ? p : 0; };
+        const total_ = () => total + pending();
+        return {
+            /** Monotonic ms (performance.now()). */
+            now,
+            /** The lag measured since the run started, in ms. */
+            total: total_,
+            /** The longest single stall since `t0` (a `now()` value), in ms. */
+            maxStall(t0) {
+                let m = pending();
+                for (let i = stalls.length - 1; i >= 0 && stalls[i][0] > t0; i--) m = Math.max(m, stalls[i][1]);
+                return m;
+            },
+            /** The budget `ms` stretched by the lag since `lag0` (a `total()` value): at most LAG_CAP x ms. */
+            stretch(ms, lag0) {
+                const l = Math.max(0, total_() - lag0);
+                return ms + Math.min(l, (LAG_CAP - 1) * ms);
+            },
+            /** Held so the timer is never collected. */
+            _timer: timer,
+        };
+    })();
 
     const wvT = {
         /** The live plugin, or null. */
@@ -23,10 +90,12 @@
         /** On CI only, up to `n` more attempts for a test known to flake
          *  there (call with the test's or the suite's `this`), as Zotero's
          *  runner retries (`runtests.sh -r 3`; the 2026-11-03 study,
-         *  recommendation 3). Every retry is logged ("[wv-test] retry", the
-         *  root afterEach below) and counted in the run's closing line. Keep
-         *  the list short: a retry can hide a real intermittent bug unless
-         *  the log is read. A hook's failure is never retried. */
+         *  recommendation 3). Since 2026-11-20 every test gets CI_RETRIES on
+         *  CI (below); this sets another count for one test or suite. Every
+         *  retry is logged ("[wv-test] retry", the root hooks below) and
+         *  counted in the run's closing line. A retry can hide a real
+         *  intermittent bug unless the log is read. A hook's failure is never
+         *  retried. */
         ciRetries(ctx, n = 2) {
             try { if (Services.env.exists("CI") && ctx && typeof ctx.retries === "function") ctx.retries(n); } catch (e) {}
         },
@@ -35,20 +104,30 @@
         /** A Zotero with its own windows (zotero#6035, lib/windows.ts). */
         nativeWindows() { return typeof /** @type {any} */ (Zotero).Prefs.setForWindow === "function"; },
         /** A further main window, ready for use: Zotero's own where it has
-         *  them, else Weavero's spawn. Null on timeout. */
+         *  them, else Weavero's spawn. Null on timeout. Ready = BOTH pane
+         *  views: ZoteroPane.init awaits the items tree, THEN the collections
+         *  tree (zoteroPane.js), and `collectionsView` is `false` until then --
+         *  a fixture that called `collectionsView.selectLibrary` on a window
+         *  handed back with only the items tree failed "selectLibrary is not a
+         *  function" (per-window-apply-state.spec.js, Zotero 10 full run,
+         *  2026-11-19; never alone). */
         async openMainWindow(timeoutMs) {
-            const win = Zotero.getMainWindow(), ms = timeoutMs || 25000;
+            const win = Zotero.getMainWindow(), ms = timeoutMs || 25000, t0 = Date.now();
+            const views = (w) => !!(w && w.ZoteroPane && w.ZoteroPane.itemsView && w.ZoteroPane.collectionsView
+                && typeof w.ZoteroPane.collectionsView.selectLibrary === "function");
             if (wvT.nativeWindows()) {
                 const before = Zotero.getMainWindows();
                 win.ZoteroPane.newWindow();
                 return wvT.waitFor(() => {
                     const w = Zotero.getMainWindows().find(x => !before.includes(x));
-                    return (w && w.ZoteroPane && w.ZoteroPane.itemsView) ? w : null;
+                    return views(w) ? w : null;
                 }, ms);
             }
             const wv = wvT.plugin();
             const s = wv._wvSpawnMainWindowStart();
-            return wv._wvSpawnMainWindowWait(s, { wait: "init", timeoutMs: ms, timerWin: win, dropOnTimeout: true });
+            const w = await wv._wvSpawnMainWindowWait(s, { wait: "init", timeoutMs: ms, timerWin: win, dropOnTimeout: true });
+            if (!w) return null;
+            return wvT.waitFor(() => (views(w) ? w : null), Math.max(1000, ms - (Date.now() - t0)));
         },
         /** What stands down on a Zotero with its own windows (zotero#6035):
          *  the specs of Weavero's extra windows, reader windows and window
@@ -56,18 +135,24 @@
          *  run; everywhere else they run as ever. Bring an entry back with its
          *  feature. */
         NATIVE_RETIRED: [
+            /^Weavero — Move Tab in a reader window lists that window's tab groups/,
             /^Weavero — the main window reopens on its own collection/,
             /^Weavero — the background-restore focus guard ends/,
+            /^Weavero — the background-restore focus guard reads the user's presses and keys/,
             /^Weavero — cross-window multi-tab moves keep the selection/,
             /^Weavero — a library-only main window comes back after a restart/,
+            /^Weavero — a new Zotero 10 main window keeps the user's first click/,
             /^Weavero — a note in a reader window is wired once its editor is ready/,
             /^Weavero — a note's deck anchor is never/,
             /^Weavero — a reader window's item pane follows/,
+            /^Weavero — a separate reader window's notes list stops looking/,
             /^Weavero — reader tear-off \/ merge-back lifecycle/,
             /^Weavero — pinned section and open sections per main window/,
             /^Weavero — per-main-window wiring, characterized/,
             /^Weavero — cross-window drop records its effect/,
             /^Weavero — reader and note window wiring, characterized/,
+            /^Weavero — a plugin reload keeps the reader windows' chrome/,
+            /^Weavero — a reader window's tab groups survive the Hide title bar toggle/,
             /^Weavero — item drags onto notes in reader and note windows/,
             /^Weavero — the Tag Selector survives a second main window closing/,
             /^Weavero — File \/ Edit menubar entries for the window commands/,
@@ -84,10 +169,39 @@
             /^Weavero — menus take their words from weavero\.ftl a reader window and a note window link weavero\.ftl/,
             /^Weavero — a disable leaves no Weavero code in Zotero Zotero 9\/10: /,
             /^Weavero — a closed reader or window is not kept alive three reader windows/,
+            // A document opened in a window is a main window's reader tab there
+            // (reader.js _openInNewWindow): its pane is the context pane, whose
+            // lock the reader-tab case covers.
+            /^Weavero — lock item-pane sections at the bottom a standalone reader window's item pane/,
+            // Zotero 10's reader windows send no tab event; Zotero 11's are main windows,
+            // whose tabs do (open-state.ts _wvOpenStateWatchWindows).
+            /^Weavero — open state: where a document is open, and a click that goes there Zotero 10: a reader window's open and close/,
+            // Zotero 11 has no reader windows: a Cited by row's landing in one is Zotero 10's
+            // (cited-by.ts _wvCbOpenAt, open-state.ts _wvOpenReaderAt).
+            /^Weavero — Cited by Zotero 10: the citing paper open in a reader window/,
+            // Zotero 11 has no reader or note windows: a document opened in a window is a main
+            // window's tab. Issue #96 there: the same spec's main-window suite, on every Zotero.
+            /^Weavero — macOS keeps its own title bar on reader and note windows \(#96\)/,
+            /^Weavero — a reader window's Move to Tab button follows a reload/,
         ],
         /** The shared helpers the plugin publishes (src/lib), or null. */
         lib() { return (Zotero.Weavero && Zotero.Weavero.lib) || null; },
         win() { return Zotero.getMainWindow(); },
+
+        /** The installed add-on's root URI (".../", where manifest.json and
+         *  index.js sit): `Zotero.Plugins.getRootURI` where Zotero has it (7 to 11
+         *  beta.5); zotero#6080 removes it (plugins/plugins.js: getBaseURI, a
+         *  moz-extension:// base, instead; canary 40b5f3a1, 14 specs threw "not a
+         *  function"), so the AddonManager's own resource URI of the add-on. */
+        async rootURI(id = "weavero-obsidian@zhibird") {
+            const P = /** @type {any} */ (Zotero.Plugins);
+            if (P && typeof P.getRootURI === "function") return P.getRootURI(id);
+            const { AddonManager } = ChromeUtils.importESModule("resource://gre/modules/AddonManager.sys.mjs");
+            const addon = /** @type {any} */ (await AddonManager.getAddonByID(id));
+            if (!addon || typeof addon.getResourceURI !== "function") throw new Error("wvT.rootURI: no add-on " + id);
+            const spec = String(addon.getResourceURI("").spec);
+            return spec.endsWith("/") ? spec : spec + "/";
+        },
 
         /** Fail loudly: a plugin surface a spec needs is not there. */
         absent(what) {
@@ -116,16 +230,83 @@
         /** A plugin method's source, for source contracts. */
         src(name) { return String(wvT.method(name)); },
 
-        sleep(ms) { return new Promise(r => setTimeout(r, ms)); },
-        /** Poll `cb` until truthy (its value) or `timeout` ms (null). */
+        /** Run the EXPRESSION `code` in a content window's own realm (a note editor's page) and return its value.
+         *  Never `Cu.waiveXrays(win).eval(code)`: the note editor page of Zotero 10.0.10 and 11.0-beta.8 refuses
+         *  eval (its CSP has no 'unsafe-eval', note-editor 2a79d175 / a17b7c5), even when chrome calls it. A subscript load is no eval, as in
+         *  note-editor.ts `_wvNoteInjectLoad`; through a temp file, loadSubScript taking local URLs only. Its own
+         *  return value is undefined there, not the script's completion value (spike nedcsp, 2026-12-04, on
+         *  10.0.8 and 11.0-beta.8 alike), so the value goes through a page global, read back and removed. */
+        pageEval(win, code) {
+            const page = Components.utils.waiveXrays(win);
+            const key = "__wvPageEval" + Date.now() + "_" + Math.floor(Math.random() * 1e9);
+            const f = Zotero.getTempDirectory();
+            f.append("wv-page-eval-" + key + ".js");
+            Zotero.File.putContents(f, "window[" + JSON.stringify(key) + "] = (\n" + String(code) + "\n);\n");
+            try {
+                Services.scriptloader.loadSubScriptWithOptions(Services.io.newFileURI(f).spec,
+                    { target: page, ignoreCache: true });
+                return page[key];
+            }
+            finally {
+                try { delete page[key]; } catch (e) {}
+                try { f.remove(false); } catch (e) {}
+            }
+        },
+
+        /** Wait `ms` of HEALTHY time: a stall of the machine during the wait (the lag the
+         *  heartbeat measured) is added, at most 3 x ms (LAG_CAP). A fixed wait is still a guess;
+         *  prefer waitFor on the state the test needs (check:lint counts new fixed waits). */
+        async sleep(ms) {
+            const n = Number(ms) || 0;
+            const t0 = lag.now(), l0 = lag.total();
+            await rawSleep(n);
+            for (let i = 0; i < 6; i++) {
+                const rem = t0 + lag.stretch(n, l0) - lag.now();
+                if (rem < 4) return;
+                await rawSleep(rem);
+            }
+        },
+        /** Sort an items view on Title ascending through Zotero's own header-click path
+         *  (itemTree `_handleColumnSort`), for a spec that reads the list in title order: an
+         *  earlier spec can leave it sorted on another column (title-lines and WV-TEMP-6023 on
+         *  the macOS CI, 2026-12-14). Resolves to a function that puts the previous sort back. */
+        async pinTitleSort(iv) {
+            assert.isFunction(iv._handleColumnSort, "itemTree._handleColumnSort");
+            const prev = iv._getColumns().find((c) => c.sortDirection);
+            const prevKey = prev ? prev.dataKey : null, prevDir = prev ? prev.sortDirection : 1;
+            const sortBy = async (key, dir) => {
+                const i = iv._getColumns().findIndex((c) => c.dataKey === key);
+                if (i < 0) return;
+                await iv._handleColumnSort(i, dir);
+                await iv.waitForLoad();
+            };
+            if (iv.getSortField() !== "title" || iv.getSortDirection() !== 1) {
+                Zotero.debug("[wv-test] pinTitleSort: the list was sorted on " + iv.getSortField() + " " + iv.getSortDirection());
+                await sortBy("title", 1);
+            }
+            assert.strictEqual(iv.getSortField(), "title", "the items list sorted on Title");
+            assert.strictEqual(iv.getSortDirection(), 1, "ascending");
+            return async () => {
+                if (prevKey && (prevKey !== "title" || prevDir !== 1)) await sortBy(prevKey, prevDir);
+            };
+        },
+        /** A budget of `ms` HEALTHY time from now, for a loop of your own that wvT.waitFor
+         *  cannot be (an async predicate, several checks per round): `.over()` turns true once
+         *  it is spent, the runner's lag added (at most 4 x ms). Never time with Date.now(). */
+        budget(ms) {
+            const t0 = lag.now(), l0 = lag.total(), n = Number(ms) || 0;
+            return { over: () => lag.now() - t0 > lag.stretch(n, l0) };
+        },
+        /** Poll `cb` until truthy (its value) or `timeout` ms of healthy time (null): the
+         *  machine's lag during the wait extends it, at most to 4 x timeout. */
         async waitFor(cb, timeout = 15000, interval = 150) {
-            const start = Date.now();
+            const start = lag.now(), l0 = lag.total();
             for (;;) {
                 let v = null;
                 try { v = cb(); } catch (e) {}
                 if (v) return v;
-                if (Date.now() - start > timeout) return null;
-                await wvT.sleep(interval);
+                if (lag.now() - start > lag.stretch(timeout, l0)) return null;
+                await rawSleep(interval);
             }
         },
 
@@ -410,6 +591,10 @@
             // Taskbar-overlay residency (one window per monitor issues
             // the badge; which one depends on focus history).
             "_wvOvFirstSetDone", "_wvOvFocusSeq", "_wvOvResidMon", "_wvOverlayName", "_wvOvPoison",
+            // The window's Gecko taskbar preview, anchored once a badge, a
+            // taskbar id or a button refresh first needed it (tabs.ts
+            // _wvTaskbarPreview): there after the first badge, as the above.
+            "_wvOvTaskbar",
             // The overlay's settling check: a timer until the window's place
             // is stable, then a flag. Which one a snapshot sees is timing: a
             // slow runner was still on the timer (Windows, Zotero release).
@@ -420,6 +605,19 @@
             // A collection context-menu action's highlight (set, then null):
             // gesture state, there only after an earlier spec used the menu.
             "_wvCollAfterglow",
+            // The References module's 300-ms re-check timers on a reader
+            // (refs.ts _wvRefsOnMutations): set when the reader made its
+            // views again or Reading Mode flipped while the page observer
+            // listened -- a reader whose views came up before the observer
+            // (a reload, the title-bar toggle) never gets one. Timing: the
+            // dev.68 Zotero 10 rerun had it on reader2 at open and not after
+            // the reload, then 9/9 on the next run (2026-11-21).
+            "_wvRefsViewT", "_wvRefsRmT",
+            // The collections column's state on a window (bookmarks-pane.ts): the
+            // active tab (left-tabs.ts), the Bookmarks tab's open folders -- the
+            // user's, set off the defaults only (folded, height and Bookmarks only
+            // before the tabs); the root hook below puts the first window's back.
+            "_wvBmp",
         ]),
         /** A wiring recording made platform- and theme-neutral, for the
          *  characterizations recorded on Windows in dark mode: the 0.22.0
@@ -438,8 +636,25 @@
             // "Reset Filters to Default" and its separator, and the window's
             // header filter. Wired on the 1.0.0-beta.1 CI's Windows runner,
             // not yet on the machine that recorded (2026-11-03); pane-scope.
-            // spec.js holds both.
-            const lazyPane = /^(wv-scope-menu-(reset|sep)( x\d+)?|_wvScopeFilters:object|_wvOvSettled:boolean)$/;
+            // spec.js holds both. The Cited by section's row class and sheet
+            // (`wv-cb-sec`, `wv-cb-sec-style`): rendered in a reader or deck
+            // window's pane on Zotero 10's full run, not on 11's (2026-11-20
+            // night, dev.56; cited-by.spec.js holds the section).
+            // The Feeds section's body and sheet (`wv-fd-sec`, `wv-fd-sec-style`)
+            // and the long lists' filter buttons and sheet in References / Cited
+            // by (`wv-lf-*`): there in a reader or deck window's pane after a full
+            // run's earlier specs, not after a short targeted one (Zotero 10,
+            // 2026-11-22, panelock.2: the only difference between two runs of the
+            // same build). The Graphical Abstract section's (`wv-ga-sec`,
+            // `wv-ga-sec-style`, feeds-graphical.ts) the same way (citations.23's
+            // Zotero 10 run, 2026-11-22: the gabs merge after panelock.2's recording).
+            // The items list's Open-entry icons' sheet (`wv-itemmenu-open-style`,
+            // tab-split.ts _wvItemsMenuOpenIcons): there once a spec has opened
+            // the item context menu (citations.27, 2026-11-22).
+            const lazyPane = /^(wv-itemmenu-open-style|wv-scope-menu-(reset|sep)( x\d+)?|_wvScopeFilters:object|_wvOvSettled:boolean|wv-cb-sec(-style)?( x\d+)?|wv-fd-sec(-style)?( x\d+)?|wv-ga-sec(-style)?( x\d+)?|wv-lf-(style|filter|toggle)( x\d+)?)$/;
+            // A pin of row 1 (left-pins.ts) is `wv-lt-pin-<its bookmark's id>`, a random id per profile: the mark is
+            // kept, the id is not (the default pins seeded at start, 2026-12-07 ct13g8).
+            const pinId = /^wv-lt-pin-wv-[A-Za-z0-9_-]+$/;
             // What macOS never wires, the menu bar being the system's (macOS
             // CI, 2026-11-09): the main window's compact title bar
             // (_applyCompactTitleBar returns there) -- no hamburger nor its
@@ -450,10 +665,24 @@
             // (lib/menubar.ts wvMenubarTakesNonMenus).
             // And the maximize button's right-click (max-span.ts: macOS's
             // button is the system's; no span there).
-            const noMacMain = /^(_wvCompactTitleBar:object|wv-compact-titlebar-styles|wv-early-compact-css|wv-hamburger-popup|wv-win-name-tooltip|_wvCompactMenubar:object|wv-reader-compact-menubar-styles|wv-reader-menubar-icon|wv-reader-iframe-nodrag|wv-menubar-zicon)( x\d+)?$|^listen (hamburgerPromo|maxSpan):/;
-            const fixStr = (s) => typeof s === "string" ? s.replace(/menu_fileQuitItem(Win|Unix)/g, "menu_fileQuitItem") : s;
+            // And since 1.3.10 (issue #96) what a reader or note window's strip
+            // draws for a title bar elsewhere: the window buttons, the
+            // hamburger, the note's collapsed menu bar and its Alt key.
+            const noMacMain = /^(_wvCompactTitleBar:object|wv-compact-titlebar-styles|wv-early-compact-css|wv-hamburger-popup|wv-win-name-tooltip|_wvCompactMenubar:object|wv-reader-compact-menubar-styles|wv-reader-menubar-icon|wv-reader-iframe-nodrag|wv-menubar-zicon|wv-hamburger-btn|wv-window-(close|controls?|max|min)|wv-note-menubar-styles|_wvNoteAlt(Off:function|Wired:boolean))( x\d+)?$|^listen (hamburgerPromo|maxSpan|winControls):/;
+            // The maximize button's right-click off Windows: max-span.ts wires
+            // it only where a window may span monitors (_wvMaxSpanSupported),
+            // never on Linux Wayland -- the recording's two window marks were
+            // missing on Ubuntu (Zotero 10.0.8, GNOME Wayland, 2026-11-24).
+            // maximize-span.spec.js checks them where they are wired.
+            const spanOffWin = /^listen maxSpan:(contextmenu|rbup)( x\d+)?$/;
+            // The section padlocks and header-menu entries (pane-lock.ts,
+            // 1.2.1-panelock.2, citations.23): one per item-pane section, so their
+            // count is the sections registered -- a companion plugin's add more --
+            // not wiring: the mark is kept, its count is not. Lock at Top's entry
+            // (`hmi-lock-top`, branch locktop) the same.
+            const fixStr = (s) => typeof s === "string" ? s.replace(/menu_fileQuitItem(Win|Unix)/g, "menu_fileQuitItem").replace(/^(wv-panelock-(btn|hmi-lock|hmi-lock-top|hmi-sep|hmi-unlock)) x\d+$/, "$1").replace(pinId, "wv-lt-pin") : s;
             const keep = (s) => typeof s !== "string"
-                || !(/^wv-ui-dark( x\d+)?$/.test(s) || lazyPane.test(s) || (!Zotero.isWin && winOnly.test(s)) || (Zotero.isMac && noMacMain.test(s)));
+                || !(/^wv-ui-dark( x\d+)?$/.test(s) || lazyPane.test(s) || (!Zotero.isWin && (winOnly.test(s) || spanOffWin.test(s))) || (Zotero.isMac && noMacMain.test(s)));
             const walk = (v) => {
                 if (Array.isArray(v)) return v.filter(keep).map(fixStr).map(walk);
                 if (v && typeof v === "object") {
@@ -485,9 +714,22 @@
         /** Pending tests this run may legitimately have, by full title. */
         PENDING_ALLOWLIST: [
             { re: /^Weavero — plugin compat: /, why: "companion plugin not installed in this run (npm run test:compat installs it)" },
+            { re: /^Weavero — nothing calls a previous instance after a reload or a disable .* (after a reload|after a second reload|after a disable)/, why: "runner: no jsdebugger.sys.mjs in this Zotero, so no Debugger to watch the previous instance (zz-stale-instance-calls.spec.js says so in the log)" },
             { re: /^Weavero — split view: inside each side 4\. a note side at the floor keeps its toolbar's context-pane toggle/, why: "companion run only: Better Notes adds buttons to the note toolbar, which pushes the toggle past a 142px side (known limit, tracking registers)" },
             { re: /^Weavero — public API: a plugin that draws comments itself \(declareCommentRenderer\) /, why: "companion run only: Annotation Markdown is installed and draws the sidebar comment itself, so the suite's baseline (Weavero's own preview) is absent" },
             { re: /^Weavero — native windows \(zotero#6035\) on a real native build/, why: "version: needs a Zotero with its own windows" },
+            { re: /^Weavero — a library view's suffixed ids \(Zotero 11\) /, why: "version: needs a Zotero with library tabs and onLibraryViewLoad (11.0-beta.7+)" },
+            { re: /^Weavero — hidden collections in every library tab \(Zotero 11\) /, why: "version: needs a Zotero with library tabs and onLibraryViewLoad (11.0-beta.7+)" },
+            { re: /^Weavero — the detailed item count in every library tab \(Zotero 11\) /, why: "version: needs a Zotero with library tabs" },
+            { re: /^Weavero — note editor under Zotero 11's CSP the page carries Zotero's CSP/, why: "version: the note editor page has a CSP from Zotero 10.0.10 and 11.0-beta.8 only (note-editor 2a79d175, a17b7c5)" },
+            { re: /^Weavero — People tab in Zotero's session on a Zotero with its own windows/, why: "version: Zotero.Session.addClosedWindow and the window-lifetime hooks are Zotero 11's" },
+            { re: /^Weavero — the Researchers tab at a start on a Zotero with its own windows/, why: "version: needs a Zotero with its own windows (Zotero.Session.getPendingPaneStates)" },
+            { re: /^Weavero — the Researchers tab at a start Zotero 9 and 10: the guard is waited for/, why: "version: Zotero 9/10 only (a Zotero with its own windows does not wait for the guard)" },
+            { re: /^Weavero — a bookmark's hover card does not outlive a reload /, why: "version: needs windowUtils.sendMouseEvent, a pointer the pres shell keeps (Zotero 10); Zotero 11 has only the native one, which moves the real cursor; platform: on macOS its synthetic move opened no card (1.3.0 release CI), skipped there until 1.3.1 (the maintainer's macOS list, M11)" },
+            { re: /^Weavero — one area per in-text citation \(WV-TEMP-CITEZONES\) in a reader/, why: "version: Zotero 10 has no structure-data citations (no PDFDocumentData), the fix installs nothing there" },
+            { re: /^Weavero — the citations and references Zotero misses \(citefind\) /, why: "version: Zotero 10 has no structure data (no _documentData), so Weavero adds nothing there (cite-find.spec.js before())" },
+            { re: /^Weavero — upstream fixes WV-TEMP-134893b: .* torn down, B stays blank/, why: "version: Zotero 10's feed-abstract browser is in process, and taking it out mid-load ends its load -- nothing jams there (10.0.8, no add-on, 2026-11-24), so the stand-in installs nothing and there is nothing to trip" },
+            { re: /^Weavero — upstream fixes WV-TEMP-INTROCRASH: /, why: "version: a Zotero 10 crash (Zotero 11's windows are its own, the stand-in installs nothing there); or precondition: the intro shows only for an empty My Library with no groups" },
             { re: /^Weavero — Advanced Search in New Window on a Zotero with its own windows real windows/, why: "version: needs a Zotero with its own windows" },
             { re: /^Weavero — a window keeps its colour \(zotero#6035\) on a real native build/, why: "version: needs a Zotero with its own windows" },
             { re: /^Weavero — each window keeps its own pane widths on a real native build/, why: "version: needs a Zotero with its own windows" },
@@ -496,10 +738,23 @@
             { re: /^Weavero — saved windows and group moves on Zotero's windows \(zotero#6035\) on a real native build/, why: "version: needs a Zotero with its own windows" },
             { re: /^Weavero — named sessions on Zotero's windows \(zotero#6035\)/, why: "version: needs a Zotero with its own windows" },
             { re: /^Weavero — the filter in every library tab \(zotero#6035\)/, why: "version: needs a Zotero with its own windows" },
+            { re: /^Weavero — a closed reader or window is not kept alive notes opened in windows of their own/, why: "version: needs a Zotero with its own windows (elsewhere a note window is no main window)" },
+            { re: /^Weavero — a tab moved between main windows leaves no item pane behind /, why: "version: Zotero 9/10's no-reload move (on a Zotero with its own windows the move is Zotero's moveToWindow)" },
+            { re: /^Weavero — a closed reader or window is not kept alive reader windows closed the way Weavero closes them/, why: "version: Zotero 9/10 reader windows (on a Zotero with its own windows a reader window is a main window)" },
             { re: /^Weavero — the filter's apply state per window and per view two library tabs in one window /, why: "version: needs a Zotero with its own windows (library tabs)" },
+            { re: /^Weavero — the Group Libraries line folds Zotero 11: a further library tab/, why: "version: needs a Zotero with its own windows (library tabs)" },
+            { re: /^Weavero — the collections column's Feeds tab \(TRIAL\) Zotero 11: two library views /, why: "version: needs a Zotero with its own windows (library tabs; per library tab, 1.3.0-lefttabs.5)" },
+            { re: /^Weavero — the Bookmarks pane in the collections column two library views of one window keep their own tab/, why: "version: needs a Zotero with its own windows (library tabs; per library tab, 1.3.0-lefttabs.5)" },
             { re: /^Weavero — a library tab is a tab like any other on a Zotero with its own windows /, why: "version: needs a Zotero with its own windows (an older Zotero's library tab is fixed first), without Zotero's own Pin Tab (there: library-tab-zotero-pin.spec.js)" },
             { re: /^Weavero — My Library pinned by Zotero's own Pin Tab /, why: "version: needs Zotero's own Pin Tab for library tabs (Zotero_Tabs.setPinned, zotero 49b48f5d08, the beta after 11.0-beta.4)" },
             { re: /^Weavero — any tab pinned by Zotero's own Pin Tab /, why: "version: needs Zotero to pin any tab (zotero b08cc35a50, the beta after 11.0-beta.4)" },
+            { re: /^Weavero — Move to Session a Weavero-pinned tab stays on Zotero 9\/10/, why: "version: Zotero pins the tab itself there (t.pinned); the pinned-tab test covers it" },
+            { re: /^Weavero — Move to Session on a Zotero with its own windows /, why: "version: needs a Zotero with its own windows (a Zotero 9/10 main window always keeps its library tab)" },
+            { re: /^Weavero — context-menu handlers ignore bubbled submenu events Move Tab > Move to Session a reader window's tab menu is not rebuilt/, why: "version: Zotero 9/10 reader windows (on a Zotero with its own windows a reader window is a main window)" },
+            { re: /^Weavero — Move to Session from a reader window \(Zotero 9\/10\) /, why: "version: Zotero 9/10 reader windows (on a Zotero with its own windows a reader window is a main window)" },
+            { re: /^Weavero — Show Tab Name acts on one library tab \(zotero#6035\) /, why: "version: needs a Zotero with its own windows (an older Zotero's one library tab is fixed, never pinned: the next entry's suite runs there)" },
+            { re: /^Weavero — Show Tab Name on an older Zotero's fixed library tab /, why: "version: Zotero 9/10 only (on a Zotero with its own windows a library tab pins like any tab: the previous entry's suite)" },
+            { re: /^Weavero — People tab: one per window, split view, kept by Weavero pinned by Zotero: a reload brings it back pinned/, why: "version: needs Zotero to pin tabs itself (Zotero_Tabs.setPinned, zotero b08cc35a50, the beta after 11.0-beta.4)" },
             { re: /^Weavero — tab-order stabilizer backs off from a reorder storm /, why: "version: its scenario is a Weavero pin among unpinned tabs; where Zotero pins any tab (b08cc35a50) Zotero orders the pins (runs on beta.4 and Zotero 10)" },
             { re: /^Weavero — pinned tabs reorder by drag and every drag settles (a stale group stamp|a drag that ends without a drop|a collapsed group hides its pinned first member|a pin dropped right after a group's chip)/, why: "version: a pin inside a tab group is Weavero's own; where Zotero pins any tab (b08cc35a50) joining a group unpins (zotero-pin-any-tab.spec.js)" },
             { re: /^Weavero — a pin dragged past the only normal tab takes a tab's width /, why: "version: its pin is Weavero's mirror; where Zotero pins any tab (b08cc35a50) the pin is Zotero's own tab (runs on beta.4 and Zotero 10)" },
@@ -508,14 +763,28 @@
             { re: /^Weavero — split view in the tab strip 7\. Zotero's own pin/, why: "version: needs Zotero to pin tabs itself (Zotero_Tabs.setPinned, zotero b08cc35a50, the beta after 11.0-beta.4)" },
             { re: /^Weavero — split view: inside each side 9b\. two library sides/, why: "version: needs a Zotero with its own windows (an older Zotero has one library tab)" },
             { re: /^Weavero — split view: inside each side 15\. two library sides/, why: "version: needs a Zotero with its own windows (an older Zotero has one library tab)" },
+            { re: /^Weavero — split view: a tab locked on one side a Zotero with its own windows/, why: "version: needs a Zotero with its own windows (an older Zotero has one library tab and one window of tabs)" },
+            { re: /^Weavero — a tab moved between main windows leaves no item pane behind a reader moved to another window holds the focus there/, why: "CI only, macOS and Ubuntu with Zotero 10: needs a target window that comes to the front (the next entries' reason)" },
+            { re: /^Weavero — a tab moved between main windows leaves no item pane behind several readers moved together/, why: "CI only, macOS and Ubuntu with Zotero 10: needs a target window that comes to the front (the next entry's reason)" },
+            { re: /^Weavero — a tab moved between main windows leaves no item pane behind a reader tab moved to a second window and back/, why: "CI only, macOS and Ubuntu with Zotero 10: the case needs a target window that comes to the front, and GitHub's runners never brought one forward (the move never landed within 20 s, 1.2.0 gate, two runs each -- reproduced locally by a target whose focus() does nothing); the next case of the spec, a target that never comes to the front, runs everywhere" },
+            { re: /^Weavero — split view: a tab locked on one side the note beside a locked PDF that is selected/, why: "screen: needs each side at least Zotero's 930px wide (the spec asks a 1920px window); a smaller screen (CI's runners, a monitor at 125%) stacks the sides, and a stacked side's sidenav draws no toggle-pane button (measured 2026-11-19: 1500px window, 735px stacked cards, the button 0px wide)" },
+            { re: /^Weavero — a link preview tints the whole reference entry a destination that holds the link itself: the PDF's own link on that spot previewed \(WV-TEMP-134821\)/, why: "version: Zotero 11's text matcher sends a link to its own paragraph (#65); Zotero 10 previewed it right and the stand-in finds no PDF link there; 11.0-beta.11 desktop scans like Zotero 10 (reader 3fd95ec2) and drops the PDF's link under its own card, skipped only when that link is gone" },
+            { re: /^Weavero — References from the full text \(a PDF never opened\) the PDF opened: Zotero writes its structure cache/, why: "version: needs Zotero's structure data (Zotero.SDT, 10.0.8 and 11); an older Zotero writes no structure cache" },
+            { re: /^Weavero — References from the full text \(a PDF never opened\) the PDF opened, then its tab closed/, why: "version: needs Zotero's structure data (Zotero.SDT)" },
+            { re: /^Weavero — upstream fixes WV-TEMP-advsrchcollapse: /, why: "version: Zotero 9 has no Advanced Search in the items pane (10.0.8 and 11 run it)" },
+            { re: /^Weavero — the Advanced Search in a feed view offers the conditions a feed item can match /, why: "version: Zotero 9 has no Advanced Search in the items pane (10.0.8 and 11 run it)" },
+            { re: /^Weavero — l10n fit audit: /, why: "an audit run on purpose: test/l10n-fit.spec.js runs when WV_TEST_ENTRIES names it or WV_L10N_FIT is set (it records findings per UI language, it does not judge them)" },
+            { re: /^Weavero — test harness under load /, why: "a guard run on purpose: test/zz-load-guard.spec.js stalls Zotero's main thread for seconds at a time, so it runs only when WV_TEST_ENTRIES names it or WV_TEST_LOAD_GUARD is set" },
             // Nested suites: a full title starts with the OUTER describe's.
             { re: /^Weavero — context-menu handlers ignore bubbled submenu events /, why: "popups do not open in this runner window, or no bookmarkable row is selected" },
             { re: /^Weavero — items-list header contributes no intrinsic width its max-content width/, why: "the desktop keeps the runner's window hidden (measured on CI)" },
             { re: /^Weavero — column picker on macOS .* is not installed off macOS$/, why: "platform: the case is for non-macOS and the run is on macOS" },
+            { re: /^Weavero — WV-TEMP-134569 \/ 113626: .* no pin: a closed popup of a section \(Zotero's author menu, right-clicked once\) /, why: "platform: macOS shows Zotero's author menu, a context menu, as a native NSMenu (#48), which Gecko does not lay out (a guess: no nsXULPopupManager in the local Firefox mirror), so it keeps no closed box to take -- skipped only on macOS when the menu does not open or keeps no box (pin-anchor.spec.js, 2026-11-28)" },
             { re: /^Weavero -- Plugins Manager title bar is one row on every platform /, why: "platform: macOS, or a display that refuses to maximize" },
+            { re: /^Weavero — macOS keeps its own title bar on reader and note windows \(#96\) off macOS/, why: "platform: macOS never gets the drawn title bar the others compare with; what macOS shows is checked there (mac-window-titlebar.spec.js)" },
             { re: / \(Windows\)$/, why: "platform: Windows only" },
             // Unlisted until macOS CI got past its crash (2026-11-09).
-            { re: /^Weavero — File \/ Edit menubar entries for the window commands (opened from the hamburger|the menubar keeps Settings, Plugins and Exit)/, why: "platform: macOS has no hamburger (_applyCompactTitleBar skips it; the menu bar is the system's)" },
+            { re: /^Weavero — File \/ Edit menubar entries for the window commands (opened from the hamburger|the menubar keeps Settings, Plugins and Exit|the hamburger's New Reader Window shows only)/, why: "platform: macOS has no hamburger (_applyCompactTitleBar skips it; the menu bar is the system's)" },
             { re: /^Weavero — tab-level undo choice a NEW main window gets the Edit hook/, why: "platform: Windows only, multi-main on" },
             { re: /^Weavero — window identity, lone window/, why: "needs the lone-window case" },
             { re: /^Weavero — menus take their words from weavero\.ftl the menubar's File and Edit entries$/, why: "platform: macOS, the menu bar is the system's and does not open from script" },
@@ -528,11 +797,27 @@
             { re: /^Weavero — maximize across monitors a Zotero with its own windows: the span rides/, why: "version: needs a Zotero with its own windows (zotero#6035)" },
             { re: /^Weavero — maximize across monitors Zotero 9\/10: the window store keeps/, why: "version: Weavero's own restart, an older Zotero (Zotero restores each of its own windows; the span rides the window's state there)" },
             { re: /^Weavero — View → Layout follows the tab .*note tab/, why: "version: note tabs (note-in-tab) need a Zotero that loads 'note' tabs" },
+            { re: /^Weavero — the tab tooltip shows the item type's icon in front of the title a note tab/, why: "version: note tabs (note-in-tab) need a Zotero that loads 'note' tabs" },
             // Unlisted until the 1.0.0-beta.1 CI, the first Ubuntu run of
             // these specs (2026-11-03).
             { re: /^Weavero — the background-restore focus guard ends /, why: "platform: the guard is WINNT-gated (bg-restore-guard.spec.js before)" },
+            { re: /^Weavero — the background-restore focus guard, off Windows never starts/, why: "platform: on Windows the guard runs, the describe after it covers that (bg-restore-guard.spec.js)" },
             { re: /^Weavero — disabling Weavero from the Plugins Manager while the list holds focus/, why: "runner: the pointer rests over the manager's list (Ubuntu's xvfb), which holds the page changes by itself" },
+            { re: /^Weavero — the progress window has real minimize and maximize buttons its own Minimize button minimizes it to the taskbar/, why: "runner: no window manager to minimize a window (GitHub's Ubuntu xvfb): a direct window.minimize() leaves it in its normal state too (progress-window.spec.js, 1.3.0-beta.1 CI, 2026-11-28)" },
             { re: /^Weavero — a drop highlight left by a lost drag clears \(WV-TEMP-133039\) replay of the recorded drags: .* the (drag ring records the session|ring notes Zotero's late dragleave)/, why: "version: Zotero 10.0.6 has no itemsView._setDropRow, nothing to record (local Zotero 10 run, 2026-11-03)" },
+            // macOS only, 1.3.0 (the macOS release CI of 1.3.0-beta.4, 2026-12-08; the maintainer's decision: these
+            // are skipped on macOS in 1.3.0 and fixed in 1.3.1, each named by its entry of his macOS list). Each spec
+            // skips on Zotero.isMac alone: elsewhere they run, so these entries match nothing there.
+            { re: /^Weavero — Citing my work: the diff at the end of Cited by's pass 2,000 citers: in slices under Cited by's budget$/, why: "platform: macOS until 1.3.1 (M1): the longest slice 17 ms against 8 + 7 in every attempt, with no machine lag" },
+            { re: /^Weavero — the left pane's header: row 1 the bar \(toggle, Home, tabs\), row 2 Zotero's toolbar with the tab's tools (every tab: the switch at row 1's end|row 1: the toggle, Home when shown|a library tab after the window's first: the two rows)/, why: "platform: macOS until 1.3.1 (M2-M4): row 2's tools 2 px over each other and past the toolbar's end (Weavero's 28-px tool buttons beside Zotero's 25-px macOS ones)" },
+            { re: /^Weavero — the Bookmarks pane in the collections column (tools: the dropdown's, same icons and tooltips|tool icons at native size|tools: one magnifier and one funnel|a chip on with the search row closed)/, why: "platform: macOS until 1.3.1 (M5-M8): the same row-2 tool geometry (the funnel's box 28x25, 2 px over the magnifier)" },
+            { re: /^Weavero — the collections column's tabs \(Collections, Bookmarks\) the magnifier never moves/, why: "platform: macOS until 1.3.1 (M9): the bookmarks' magnifier 4 px off Zotero's, the same row-2 tool geometry" },
+            { re: /^Weavero — the left pane's row 1 \(layout D\): the Bookmarks Toolbar, its default and user pins Restore Default Bookmarks is greyed out while every default is on row 1/, why: "platform: macOS until 1.3.1 (M10): the entry stayed greyed after a default was removed -- possibly a real macOS bug, under study" },
+            // macOS, 1.3.5 (test.yml on 4348c1e9, macOS release 2/2 and beta 2/3, 2026-12-15): the spec skips on
+            // Zotero.isMac alone, so this entry matches nothing elsewhere.
+            { re: /^Weavero — no empty squares for linked PDFs and Zotero's collection menu Zotero's collection menu: the stand-in sheet gives Open in New Tab \/ Window their icons/, why: "platform: macOS hides these menus' icons (Zotero's macOS-hide-menu-icons), so there is no empty square to fix (menu-linked-icons.spec.js)" },
+            // Every system: a precondition of the screen, not of the platform.
+            { re: /^Weavero — upstream fixes WV-TEMP-133075: the item pane keeps its place after an Info edit torn down, the pane jumps/, why: "precondition: the window could not be made short enough to put ISBN at the item pane's bottom edge (macOS release CI's 1024-px screen, 1.3.0), so Zotero's jump has nothing to show; the spec logs the measured edge" },
         ],
     };
     globalThis.wvT = wvT;
@@ -590,6 +875,487 @@
      *  reader-window wiring spec's reloads, 2026-11-03 to 11-09). */
     wvT.trace = (line) => traceWrite(String(line));
 
+    // The runner's own events. The page calls `mocha.run()` after the last spec
+    // file; this file is staged first, so it wraps `run` here and hands the
+    // Runner it returns to `runnerHooks`. And a top-level suite's FILE: the
+    // scaffold loads each spec as a <script>, so Mocha's `suite.file` stays
+    // null -- each suite added to the root is stamped `_wvFile` with the
+    // script running it (its spec's bundle, units/<name>.spec.js): the last
+    // <script src> the parser has inserted so far. document.currentScript is
+    // null in this XHTML page (2026-11-20, a shard run: every suite unnamed).
+    const runnerHooks = [];
+    const M = /** @type {any} */ (globalThis).mocha;
+    try {
+        if (M && M.suite && typeof M.suite.on === "function") {
+            M.suite.on("suite", (s) => {
+                try {
+                    let src = /** @type {any} */ (document.currentScript)?.src || "";
+                    if (!src) {
+                        const all = document.querySelectorAll("script[src]");
+                        src = all.length ? /** @type {any} */ (all[all.length - 1]).src : "";
+                    }
+                    if (src && !s._wvFile) s._wvFile = String(src).replace(/[?#].*$/, "").split("/").pop();
+                } catch (e) {}
+            });
+        }
+        if (M && typeof M.run === "function" && !M._wvRunWrapped) {
+            const run = M.run;
+            M._wvRunWrapped = true;
+            M.run = function (...args) {
+                const runner = run.apply(this, args);
+                for (const h of runnerHooks) { try { h(runner); } catch (e) {} }
+                return runner;
+            };
+        }
+    } catch (e) {}
+
+    // ---- a loaded machine: budgets stretch, cleanups never end the run, failures say their lag ----
+    // (MJT 2026-11-30, the plan in the maintainer's notes "tests that survive a slow machine", parts 1-4.)
+    //
+    // 1. Mocha's timeouts count healthy time. Mocha (12.x, the runner page's mocha.js) arms one timer per
+    //    runnable (Runnable#resetTimeout) and, when the runnable ends, fails it anyway if it took longer than
+    //    its budget (done() in Runnable#run). Both are taken over here, once, for every test and hook: the
+    //    timer re-arms until the budget stretched by the lag is spent, and the end check uses that budget.
+    // 2. A cleanup ("after each" / "after all" hook) that outlives its budget while the machine lost
+    //    LOAD_LAG_MS or more is not failed at once: it is logged "[wv-test] cleanup slow" and gets
+    //    CLEANUP_GRACE_MS (or 2 x its budget) more to finish. Past that it fails -- in a spec file, Mocha
+    //    then ends that file's suite only. On a calm machine a cleanup fails at its budget, as ever.
+    // 3. A ROOT "before each" / "after each" hook (this file, 000-diagnostics) never fails: Mocha's
+    //    hookErr ends the suite that DEFINED a failed each-hook, and for a root hook that is the whole run
+    //    (dev.118, Zotero 11: "after each" hook for "leaves the library tab untouched even with tabs
+    //    selected", the memory probe, 10 s -- the run ended at test 392). Its failure is logged, counted,
+    //    and the next spec file is reported as a "dirty start".
+    // 4. Every failure is logged with the lag and the longest stall during it; with LOAD_LAG_MS or more it is
+    //    "under load", and a failed TEST under load is rerun ALONE, once, at the end of the run (its suites'
+    //    hooks around it). Passed alone, it leaves the failed count (the scaffold's reporter counters) and is
+    //    listed as a flake under load in the closing line; failed again, it stays red. No blind retry: a
+    //    failure on a calm machine is never rerun, and every rerun is in the log.
+    // 5. Between top-level suites (spec files), never mid-test, the run waits while the pause flag named by
+    //    WV_TEST_PAUSE_FLAG is up: the maintainer's gate raises it when he comes back to the machine and drops
+    //    it after 10 min away.
+    const CLEANUP_GRACE_MS = 20000, RERUN_MAX = 10;
+    const PAUSE_STALE_MS = 5 * 60000, PAUSE_MAX_MS = 6 * 3600000;
+    const load = {
+        /** @type {Array<{title: string, ms: number, took: number, lag: number}>} */ stretched: [],
+        /** @type {Array<{title: string, ms: number, took: number, lag: number}>} */ slowCleanups: [],
+        /** @type {Array<{title: string, error: string}>} */ rootHookFailures: [],
+        /** @type {Array<{suite: string, after: string}>} */ dirtyStarts: [],
+        /** @type {Array<{title: string, kind: string, lag: number, stall: number, underLoad: boolean, runnable: any}>} */ failures: [],
+        /** @type {Array<{title: string, verdict: string, detail: string}>} */ reruns: [],
+        /** @type {string|null} What the next top-level suite starts after (a failed cleanup). */ dirtyNext: null,
+        pausedMs: 0, pauses: 0,
+    };
+    const sayLoad = (line) => {
+        try { Zotero.debug(line); } catch (e) {}
+        try { if (typeof globalThis.debug === "function") globalThis.debug(line); } catch (e) {}
+        try { traceWrite(line); } catch (e) {}
+    };
+    const secs = (ms) => (Math.max(0, ms) / 1000).toFixed(1) + " s";
+    const titleOf = (r) => { try { return r.fullTitle(); } catch (e) { return String((r && r.title) || "?"); } };
+    const hookTitle = (r) => String((r && (r.originalTitle || r.title)) || "");
+    const isCleanupHook = (r) => !!r && r.type === "hook" && /^"after (each|all)" hook/.test(hookTitle(r));
+    const isRootEachHook = (r) => !!r && r.type === "hook" && !!r.parent && !!r.parent.root
+        && /^"(before|after) each" hook/.test(hookTitle(r));
+    const isTimeoutError = (err) => !!err && (err.code === "ERR_MOCHA_TIMEOUT" || /^Timeout of \d+ms exceeded/.test(String(err.message)));
+    /** @type {any} */
+    let RUNNER = null;
+
+    const MochaNS = /** @type {any} */ (globalThis).Mocha;
+    const Runnable = MochaNS && MochaNS.Runnable;
+    if (Runnable && Runnable.prototype && !Runnable.prototype._wvLoadAware) {
+        Runnable.prototype._wvLoadAware = true;
+        const MAX_TIMEOUT = Math.pow(2, 31) - 1;
+        const origRun = Runnable.prototype.run;
+        // Replaces Mocha's: `this.timer` stays a timer of the page (Runnable#clearTimeout clears it), and
+        // `this.callback(err)` then `timedOut = true` is Mocha's own ending.
+        Runnable.prototype.resetTimeout = /** @this {any} */ function () {
+            const self = this;
+            const ms = this.timeout();
+            this.clearTimeout();
+            if (!ms || ms >= MAX_TIMEOUT) {
+                // Timeouts off: as Mocha, a timer that does nothing is still armed, so that a later
+                // this.timeout(N) re-arms (Runnable#timeout resets the timer only when `this.timer` is set).
+                this.timer = rawSetTimeout(() => {}, MAX_TIMEOUT);
+                return;
+            }
+            const t0 = lag.now(), l0 = lag.total();
+            const cleanup = isCleanupHook(self);
+            let slowSaid = false;
+            const check = () => {
+                if (!self.timeout()) return;
+                const l = Math.max(0, lag.total() - l0), budget = lag.stretch(ms, l0);
+                const hard = cleanup ? budget + Math.max(2 * ms, CLEANUP_GRACE_MS) : budget;
+                const took = lag.now() - t0, until = cleanup && slowSaid ? hard : budget;
+                if (took < until - 4) { self.timer = rawSetTimeout(check, until - took); return; }
+                // The grace is for a loaded machine only: on a calm one a cleanup fails at its budget, as ever.
+                if (cleanup && !slowSaid && l >= LOAD_LAG_MS) {
+                    slowSaid = true;
+                    sayLoad("[wv-test] cleanup slow: " + titleOf(self) + " still running after " + secs(took)
+                        + " (its budget " + ms + " ms, machine lag " + secs(l) + "); waiting up to " + secs(hard - took) + " more");
+                    self.timer = rawSetTimeout(check, Math.max(4, hard - took));
+                    return;
+                }
+                self._wvTimerFired = true;
+                const err = self._timeoutError(ms);
+                try {
+                    err.message += " [wv-test: gave up after " + Math.round(took) + " ms, machine lag " + Math.round(l) + " ms"
+                        + (cleanup ? ", cleanup grace included" : "") + "]";
+                } catch (e) {}
+                self.callback(err);
+                self.timedOut = true;
+            };
+            this.timer = rawSetTimeout(check, ms);
+        };
+        Runnable.prototype.run = /** @this {any} */ function (fn) {
+            const self = this;
+            self._wvTimerFired = false;
+            self._wvT0 = lag.now();
+            self._wvL0 = lag.total();
+            return origRun.call(this, function (err) {
+                const l = Math.max(0, lag.total() - self._wvL0);
+                self._wvLag = l;
+                const ms = self.timeout();
+                const took = typeof self.duration === "number" ? self.duration : lag.now() - self._wvT0;
+                if (err && isTimeoutError(err) && !self._wvTimerFired && ms > 0) {
+                    // Mocha's end check (done(): it finished, but after `ms`): a synchronous stall, or a run the
+                    // timer above let go on. Within the stretched budget it passes; a cleanup, within its grace.
+                    const budget = lag.stretch(ms, self._wvL0);
+                    if (took <= budget) {
+                        err = undefined;
+                        load.stretched.push({ title: titleOf(self), ms, took: Math.round(took), lag: Math.round(l) });
+                        sayLoad("[wv-test] budget stretched: " + titleOf(self) + " took " + Math.round(took) + " ms, over its "
+                            + ms + " ms, while the machine lost " + Math.round(l) + " ms");
+                    }
+                    else if (isCleanupHook(self) && l >= LOAD_LAG_MS && took <= budget + Math.max(2 * ms, CLEANUP_GRACE_MS)) {
+                        err = undefined;
+                        load.slowCleanups.push({ title: titleOf(self), ms, took: Math.round(took), lag: Math.round(l) });
+                        sayLoad("[wv-test] cleanup slow: " + titleOf(self) + " finished after " + secs(took)
+                            + " (its budget " + ms + " ms, machine lag " + secs(l) + "); the run goes on");
+                    }
+                }
+                if (err && isRootEachHook(self)) {
+                    const what = String((err && (err.message || err)) || "?").split("\n")[0].slice(0, 300);
+                    load.rootHookFailures.push({ title: titleOf(self), error: what });
+                    if (!load.dirtyNext) load.dirtyNext = "root hook " + titleOf(self) + " :: " + what;
+                    sayLoad("[wv-test] root hook failed, the run goes on: " + titleOf(self) + " :: " + what
+                        + " (machine lag " + secs(l) + ")");
+                    err = undefined;
+                }
+                fn(err);
+            });
+        };
+    }
+
+    /** A failed test or hook (the runner's "fail" event): its lag -- for a test, since the test began, its
+     *  "before each" hooks included -- and longest stall, "under load" from LOAD_LAG_MS on. Returns the record. */
+    // Mocha deletes every hook's and test's function when its suite ends (cleanReferencesAfterRun, on by
+    // default: mocha/lib/suite.js cleanReferences), and the reruns run in the root's "after all", when every
+    // suite has ended: each rerun failed at its first hook, "fn is undefined", and no failure under load was
+    // ever rerun (family 7, 8 Dec). A test that fails under load keeps its own and its suites' functions,
+    // for its rerun only (the run's other closures are still freed). Guard: test/load-rerun-ended.spec.js.
+    const KEPT_FN = new Map();
+    /** Keep test `T`'s function and its suites' hooks' (the root's included) for a rerun after their suites end. */
+    function keepForRerun(T) {
+        const keep = (r) => { if (r && typeof r.fn === "function" && !KEPT_FN.has(r)) KEPT_FN.set(r, r.fn); };
+        keep(T);
+        for (let s = T && T.parent; s; s = s.parent) {
+            for (const k of ["_beforeAll", "_beforeEach", "_afterEach", "_afterAll"]) for (const h of s[k] || []) keep(h);
+        }
+    }
+    /** Give back what keepForRerun kept for `T`, where Mocha has deleted it. */
+    function restoreForRerun(T) {
+        const put = (r) => { if (r && typeof r.fn !== "function" && KEPT_FN.has(r)) r.fn = KEPT_FN.get(r); };
+        put(T);
+        for (let s = T && T.parent; s; s = s.parent) {
+            for (const k of ["_beforeAll", "_beforeEach", "_afterEach", "_afterAll"]) for (const h of s[k] || []) put(h);
+        }
+    }
+
+    function recordFailure(r) {
+        const isTest = r.type === "test";
+        const t0 = isTest && typeof r._wvBeginT === "number" ? r._wvBeginT : r._wvT0;
+        const l0 = isTest && typeof r._wvBeginL === "number" ? r._wvBeginL : r._wvL0;
+        const l = typeof l0 === "number" ? Math.max(0, lag.total() - l0) : 0;
+        const stall = typeof t0 === "number" ? lag.maxStall(t0) : 0;
+        const underLoad = l >= LOAD_LAG_MS;
+        const title = titleOf(r);
+        const mk = /^"([a-z ]+)" hook/.exec(hookTitle(r));
+        const kind = isTest ? "test" : (mk ? mk[1] : "runnable");
+        const rec = { title, kind, lag: Math.round(l), stall: Math.round(stall), underLoad, runnable: r };
+        if (isTest && underLoad) keepForRerun(r);
+        load.failures.push(rec);
+        sayLoad("[wv-test] failure" + (underLoad ? " UNDER LOAD" : "") + " (machine lag " + secs(l) + ", longest stall "
+            + secs(stall) + "): " + title + (underLoad ? (isTest ? " -- rerun alone at the end of the run" : " -- a hook, not rerun") : ""));
+        if (isCleanupHook(r) && !load.dirtyNext) load.dirtyNext = "a cleanup that failed: " + title;
+        return rec;
+    }
+    runnerHooks.push((runner) => {
+        RUNNER = runner;
+        runner.on("test", (t) => { try { t._wvBeginT = lag.now(); t._wvBeginL = lag.total(); } catch (e) {} });
+        runner.on("fail", (r) => { try { if (r) recordFailure(r); } catch (e) {} });
+    });
+
+    // The pause between spec files (5. above).
+    let PAUSE_FLAG = "";
+    try { if (Services.env.exists("WV_TEST_PAUSE_FLAG")) PAUSE_FLAG = Services.env.get("WV_TEST_PAUSE_FLAG"); } catch (e) {}
+    if (PAUSE_FLAG && Services.appinfo.OS === "WINNT") PAUSE_FLAG = PAUSE_FLAG.replace(/\//g, "\\");
+    /** The flag is there and was touched within PAUSE_STALE_MS (a gate that died leaves a stale one). */
+    async function pauseFlagUp(flag = PAUSE_FLAG) {
+        if (!flag) return false;
+        try {
+            const st = /** @type {any} */ (await IOUtils.stat(flag));
+            return Date.now() - Number(st.lastModified || 0) < PAUSE_STALE_MS;
+        } catch (e) { return false; }
+    }
+    /** Waits while the flag is up; returns the ms waited (taken out of the spec file's recorded time). */
+    async function pauseWhileFlagged(where, flag = PAUSE_FLAG) {
+        // PAUSE_MAX_MS caps the RUN's paused time, all boundaries together.
+        if (load.pausedMs >= PAUSE_MAX_MS || !(await pauseFlagUp(flag))) return 0;
+        const t0 = Date.now();
+        load.pauses++;
+        sayLoad("[wv-test] paused before " + where + ": the maintainer is at the machine (" + flag
+            + "); the run goes on when the flag is gone");
+        while (await pauseFlagUp(flag)) {
+            if (load.pausedMs + (Date.now() - t0) > PAUSE_MAX_MS) {
+                sayLoad("[wv-test] pause cap reached (6 h paused in this run): the run goes on, no more pauses");
+                break;
+            }
+            await rawSleep(5000);
+        }
+        const ms = Date.now() - t0;
+        load.pausedMs += ms;
+        sayLoad("[wv-test] resumed after " + (ms / 60000).toFixed(1) + " min");
+        return ms;
+    }
+    const BETWEEN = "[wv-test] between spec files";
+    /** Each top-level suite's first hook: the dirty-start report, then the pause. Never mid-test.
+     *  @this {any} */
+    async function betweenFiles() {
+        this.timeout(0);
+        const s = this.test && this.test.parent;
+        const where = s ? "\"" + s.title + "\"" + (s._wvFile ? " (" + s._wvFile + ")" : "") : "?";
+        if (load.dirtyNext) {
+            load.dirtyStarts.push({ suite: where, after: load.dirtyNext });
+            sayLoad("[wv-test] dirty start: " + where + " -- after " + load.dirtyNext);
+            load.dirtyNext = null;
+        }
+        const paused = await pauseWhileFlagged(where);
+        if (s && paused) s._wvPausedMs = (s._wvPausedMs || 0) + paused;
+    }
+    try {
+        // Added as each top-level suite is created, before its body runs: so it is its FIRST "before all".
+        if (M && M.suite && typeof M.suite.on === "function") {
+            M.suite.on("suite", (s) => { try { s.beforeAll(BETWEEN, betweenFiles); } catch (e) {} });
+        }
+    } catch (e) {}
+
+    /** Run test `T` again on its own: its suites' "before all" hooks (outermost first; the root's still
+     *  hold), the "before each" chain from the root, a fresh clone of the test, the "after each" chain
+     *  back up, the "after all" hooks. Each step through Mocha's own Runnable#run, so the timeouts above
+     *  apply. Returns { passed, step, error, took, lag }. */
+    async function rerunAlone(T) {
+        restoreForRerun(T);
+        const chain = [];
+        for (let s = T.parent; s && !s.root; s = s.parent) chain.unshift(s);
+        const root = chain.length ? chain[0].parent : null;
+        const clone = T.clone();
+        try { clone.retries(0); } catch (e) {}
+        const t0 = lag.now(), l0 = lag.total();
+        const prevRunnable = RUNNER ? RUNNER.currentRunnable : null;
+        const runOne = (r, current) => new Promise((res) => {
+            try { if (r !== clone && typeof r.reset === "function") r.reset(); } catch (e) {}
+            try { if (r.ctx && current) r.ctx.currentTest = current; } catch (e) {}
+            // An uncaught error then lands on this runnable, as in the run itself (Runner#uncaught).
+            if (RUNNER) RUNNER.currentRunnable = r;
+            try { r.run((err) => res(err || null)); } catch (e) { res(e); }
+        });
+        let error = null, step = "";
+        const fail = (e, where) => { if (!error) { error = e; step = where; } };
+        const ran = [];
+        for (const s of chain) {
+            if (error) break;
+            for (const h of s._beforeAll || []) {
+                if (hookTitle(h).endsWith(BETWEEN)) continue;
+                const e = await runOne(h, s.tests[0]);
+                if (e) { fail(e, titleOf(h)); break; }
+                if (h.pending) { fail(new Error("its \"before all\" hook skipped the suite"), titleOf(h)); break; }
+            }
+            ran.push(s);
+        }
+        const each = (root ? [root] : []).concat(chain);
+        if (!error) {
+            for (const s of each) {
+                if (error) break;
+                for (const h of s._beforeEach || []) {
+                    const e = await runOne(h, clone);
+                    if (e) { fail(e, titleOf(h)); break; }
+                }
+            }
+            if (!error) {
+                const e = await runOne(clone, null);
+                if (e) fail(e, "the test");
+                else if (clone.isPending()) fail(new Error("the test skipped itself"), "the test");
+            }
+            for (const s of each.slice().reverse()) {
+                for (const h of s._afterEach || []) {
+                    const e = await runOne(h, clone);
+                    if (e) fail(e, titleOf(h));
+                }
+            }
+        }
+        for (const s of ran.slice().reverse()) {
+            for (const h of s._afterAll || []) {
+                const e = await runOne(h, s.tests[s.tests.length - 1]);
+                if (e) fail(e, titleOf(h));
+            }
+        }
+        if (RUNNER) RUNNER.currentRunnable = prevRunnable;
+        return { passed: !error, step, error, took: lag.now() - t0, lag: Math.max(0, lag.total() - l0) };
+    }
+    /** The scaffold reporter's counters, { passed, failed }, or null where they cannot be reached: two `let`s
+     *  of its inline setup script (mocha-setup.js), global bindings of the runner page, read at "end" for the
+     *  closing line and the exit code. `bump` adds to them ({ failed: -1, passed: 1 }). */
+    function reporterCounts(bump) {
+        try {
+            // @ts-ignore -- the scaffold reporter's page-level counters
+            if (typeof failed !== "number" || typeof passed !== "number") return null;
+            if (bump && bump.failed) {
+                // @ts-ignore
+                failed += bump.failed;
+            }
+            if (bump && bump.passed) {
+                // @ts-ignore
+                passed += bump.passed;
+            }
+            // @ts-ignore
+            return { passed, failed };
+        } catch (e) { return null; }
+    }
+    /** A rerun that passed leaves the failed count (one failure, never below 0). */
+    function countAsPassed() {
+        const c = reporterCounts();
+        if (!c || c.failed < 1) return false;
+        reporterCounts({ failed: -1, passed: 1 });
+        return true;
+    }
+    /** Rerun the failed TESTS under load among `list` (load.failures records) alone, once each and once per
+     *  test -- Mocha can report one test failed twice (its own error, then an uncaught one), and a pass must
+     *  take one failure off the count, not two -- at most RERUN_MAX. Logs and records each verdict. */
+    async function rerunFailures(list) {
+        const seen = new Set();
+        const todo = list.filter((f) => {
+            if (!f.underLoad || f.kind !== "test" || !f.runnable || seen.has(f.runnable)) return false;
+            seen.add(f.runnable);
+            return true;
+        });
+        if (!todo.length) return;
+        sayLoad("[wv-test] " + todo.length + " failure(s) under load: rerunning " + Math.min(todo.length, RERUN_MAX)
+            + " alone, once each" + (todo.length > RERUN_MAX ? " (the rest stay red: more than " + RERUN_MAX + ")" : ""));
+        for (const f of todo.slice(0, RERUN_MAX)) {
+            let res;
+            try { res = await rerunAlone(f.runnable); }
+            catch (e) { res = { passed: false, step: "the rerun itself", error: e, took: 0, lag: 0 }; }
+            const how = " (" + secs(res.took) + ", machine lag " + secs(res.lag) + ")";
+            if (res.passed) {
+                const counted = countAsPassed();
+                load.reruns.push({ title: f.title, verdict: "passed alone", detail: how });
+                sayLoad("[wv-test] rerun alone PASSED -- a FLAKE UNDER LOAD, to fix" + (counted ? " (counted as passed)" : " (the counts left as they were)")
+                    + ": " + f.title + how);
+            } else {
+                const why = String((res.error && (res.error.message || res.error)) || "?").split("\n")[0].slice(0, 300);
+                load.reruns.push({ title: f.title, verdict: "failed again", detail: res.step + " :: " + why + how });
+                sayLoad("[wv-test] rerun alone FAILED AGAIN -- red: " + f.title + " :: " + res.step + " :: " + why + how);
+            }
+        }
+    }
+    // The root's FIRST "after all" hook (the others are registered below): the reruns come before the
+    // times file, the temp-file cleanup and the closing line.
+    after(async function () {
+        this.timeout(0);
+        const me = this.test;
+        await rerunFailures(load.failures.slice());
+        try { if (me) this.runnable(me); } catch (e) {}
+    });
+    /** The load machinery, for its guard (test/zz-load-guard.spec.js) and for a look from a debugger. */
+    wvT.load = { lag, stats: load, rerunAlone, rerunFailures, recordFailure, keepForRerun, reporterCounts, countAsPassed,
+        pauseWhileFlagged, isCleanupHook, isRootEachHook, LOAD_LAG_MS, LAG_CAP, CLEANUP_GRACE_MS, PAUSE_STALE_MS };
+
+    // Per-file run times (WV_TEST_TIMES=<path>; scripts/spec-times.mjs merges
+    // the file into test/spec-times.json, by which WV_TEST_SHARD balances its
+    // parts): each top-level suite's WALL time, its hooks included, and its
+    // tests' summed durations, written by a root `after` hook -- all top-level
+    // suites have ended by then, and the reporter has not yet quit Zotero.
+    let timesPath = "";
+    try { if (Services.env.exists("WV_TEST_TIMES")) timesPath = Services.env.get("WV_TEST_TIMES"); } catch (e) {}
+    const suiteTimes = [];
+    if (timesPath) {
+        runnerHooks.push((runner) => {
+            const open = new Map();
+            const topOf = (t) => { let s = t && t.parent; while (s && s.parent && !s.parent.root) s = s.parent; return s; };
+            runner.on("suite", (s) => {
+                if (s.parent && s.parent.root) open.set(s, { title: s.title, file: s._wvFile || null, t0: Date.now(), testMs: 0 });
+            });
+            runner.on("test end", (t) => {
+                const r = open.get(topOf(t));
+                if (r && typeof t.duration === "number") r.testMs += t.duration;
+            });
+            runner.on("suite end", (s) => {
+                const r = open.get(s);
+                if (!r) return;
+                open.delete(s);
+                // A pause for the maintainer (WV_TEST_PAUSE_FLAG) is not the file's time.
+                suiteTimes.push({ title: r.title, file: r.file, ms: Date.now() - r.t0 - (s._wvPausedMs || 0), testMs: r.testMs });
+            });
+        });
+        after(async function () {
+            // A forward-slash path writes nothing on Windows (rules/tests.md).
+            const p = Services.appinfo.OS === "WINNT" ? timesPath.replace(/\//g, "\\") : timesPath;
+            const rec = { zotero: Zotero.version, platform: Services.appinfo.OS, at: new Date().toISOString(), suites: suiteTimes };
+            let line = "[wv-test] spec times: " + suiteTimes.length + " suites -> " + p;
+            try { await IOUtils.writeUTF8(p, JSON.stringify(rec, null, 1)); }
+            catch (e) { line = "[wv-test] spec times NOT written to " + p + ": " + e; }
+            try { Zotero.debug(line); } catch (e) {}
+            try { if (typeof globalThis.debug === "function") globalThis.debug(line); } catch (e) {}
+        });
+    }
+
+    // Retries on CI (MJT 2026-11-20, after Zotero's own CI: `runtests.sh -r 3`,
+    // zotero d3509ae25, and every retry logged, dfd745c5d). On CI every test
+    // gets up to CI_RETRIES more attempts: set on the root suite here, before
+    // any spec file defines its suites, so each inherits it (Mocha copies a
+    // parent's retries into a child as it is added). Locally none: a flake must
+    // show. A hook's failure is never retried. Every retry is logged with the
+    // failed attempt's first error line -- the scaffold's log, Zotero's debug
+    // output, the quit trace -- and test.yml copies those lines into the job's
+    // summary; the closing line counts them. A budget caps a run's retried
+    // attempts: a broken build retrying each failure up to its timeout would
+    // outlast the job's 30 min.
+    const CI_RETRIES = 2, RETRY_BUDGET = 10;
+    let onCI = false;
+    try { onCI = Services.env.exists("CI"); } catch (e) {}
+    if (onCI && M && typeof M.retries === "function") { try { M.retries(CI_RETRIES); } catch (e) {} }
+    const say = (line) => {
+        try { Zotero.debug(line); } catch (e) {}
+        try { if (typeof globalThis.debug === "function") globalThis.debug(line); } catch (e) {}
+        traceWrite(line);
+    };
+    let retryAttempts = 0, budgetSaid = false;
+    runnerHooks.push((runner) => {
+        runner.on("retry", (test, err) => {
+            retryAttempts++;
+            const title = test.fullTitle();
+            if (wvT.retried.indexOf(title) < 0) wvT.retried.push(title);
+            const first = String((err && (err.message || err)) || "?").split("\n")[0].slice(0, 300);
+            say("[wv-test] retry " + (test.currentRetry() + 1) + "/" + test.retries() + " after a failure: " + title + " :: " + first);
+        });
+    });
+    beforeEach(function () {
+        if (retryAttempts < RETRY_BUDGET) return;
+        const t = /** @type {any} */ (this.currentTest);
+        if (t && typeof t.retries === "function" && t.retries() > 0) t.retries(0);
+        if (!budgetSaid) { budgetSaid = true; say("[wv-test] retry budget spent (" + RETRY_BUDGET + " retried attempts): no more retries in this run"); }
+    });
+
     before(async function () {
         // Zotero's OWN readiness, beyond the plugin's: on a fresh profile the
         // bundled files (translators, styles) install right after startup
@@ -622,11 +1388,62 @@
         } catch (e) {}
         // A no-op transaction: returns once no other transaction holds the DB.
         try { await Zotero.DB.executeTransaction(async () => {}); } catch (e) {}
+        // The first window's first filter apply is part of "the main window as wired": it sets
+        // `_wvLastLibraryID` and installs the items view's and row provider's first-apply patches
+        // (window-wiring.spec.js, NOT_ON_SECOND: 9 marks). It is run by an EVENT (the items tree's
+        // observer, a setFilter, a collection change), and a profile with no items gives such an
+        // event only when the tree happens to mutate after the plugin wired its observer: on
+        // Zotero 10 one start in five probe runs had none, nor any in the next 30 s, and the
+        // recording then lacked the 9 marks ("matches the recording" red; 2026-12-13, probe
+        // runs fhp1n1-n4 and fhp1p1). Give the event a moment, then run the apply ourselves, so
+        // the recording no longer depends on whether a start happened to have one.
+        try {
+            const w0 = Zotero.getMainWindow();
+            const p0 = wvT.plugin();
+            const applied = () => typeof w0._wvLastLibraryID === "number";
+            if (w0 && p0 && !applied()) {
+                await wvT.waitFor(applied, 2000);
+                if (!applied() && typeof p0._applyItemsListFilter === "function") p0._applyItemsListFilter();
+            }
+        } catch (e) {}
         // The main window as wired, before any spec uses it.
         try { wvT.mainAtStart = wvT.wiringSnapshot(Zotero.getMainWindow()); } catch (e) {}
+        // The collections column with its tree whole in the first window, as the specs that read
+        // its rows at its bottom (the Group Libraries line, the Feeds row) need it. The default
+        // bookmarks layout, the tabs (bm-layouts.ts, MJT 2026-12-06), on its Collections view:
+        // the window's state from nothing (no saved view, every folder closed). The layouts'
+        // specs set their own state and put this back. Specs that set no layout depend on the
+        // default's toolbar (two rows with the tabs' strip) and tree height: group-libraries-fold,
+        // hidden-collections, collections-tree-aids (rerun them when the default changes).
+        try {
+            const p = wvT.plugin();
+            if (p && typeof p._wvBmpRestore === "function") p._wvBmpRestore(Zotero.getMainWindow(), null);
+        } catch (e) {}
+        // The trials (prefs-table.ts `devOnly` rows with `def: true`) are off by default on a
+        // release ("1.3.0") and, with `betaOff`, on a public beta (MJT 2026-11-28): the specs
+        // run them on, as on every other pre-release build, and the ones about "off" turn them
+        // off themselves. User values only, cleared in the root `after`: the default branch
+        // stays the build's (prefs-registry.spec.js checks it). Until 1.3.0 this covered the
+        // public beta's folders alone, and the release tree's suite went red on every spec that
+        // assumed a trial on (the 1.3.0 release gate, 2026-12-08).
+        try {
+            const p = wvT.plugin();
+            const table = p && typeof p._wvPrefsTable === "function" ? p._wvPrefsTable() : {};
+            const B = Services.prefs.getBranch("extensions.zotero.weavero.");
+            for (const k of Object.keys(table)) {
+                const row = table[k];
+                if (!row || !row.devOnly || row.def !== true) continue;
+                if (B.prefHasUserValue(k) || Zotero.Prefs.get("weavero." + k) !== false) continue;
+                Zotero.Prefs.set("weavero." + k, true);
+                trialsSet.push(k);
+            }
+            // fixed-wait: the trials' own pref observers apply on a debounce before the first spec.
+            if (trialsSet.length) await new Promise((r) => setTimeout(r, 300));
+        } catch (e) {}
     });
 
     after(async function () {
+        for (const k of trialsSet.splice(0)) { try { Zotero.Prefs.clear("weavero." + k); } catch (e) {} }
         // Temp files the helpers created.
         for (const p of tempFiles.splice(0)) { try { await IOUtils.remove(p); } catch (e) {} }
     });
@@ -637,18 +1454,29 @@
     // Zotero reached 5-11 GB over a run (2026-11-03: Ubuntu beta 10.7 GB,
     // Windows' second half 7.9 GB, macOS 6 GB -- where a 7 GB runner killed
     // it, silently); which tests grow it is the question.
-    let memLast = 0;
-    afterEach(async function () {
-        let now = 0;
-        try { now = Math.round(((await ChromeUtils.requestProcInfo()).memory || 0) / 1048576); } catch (e) { return; }
-        const d = now - memLast;
-        if (memLast && d >= 64) {
-            const t = this.currentTest;
-            const line = "MEMGROW +" + d + " " + now + " MB :: " + (t ? t.fullTitle() : "?");
-            try { Zotero.debug("[wv-test] " + line); } catch (e) {}
-            traceWrite(line);
-        }
-        memLast = now;
+    // NOT awaited (2026-11-30): this hook awaited requestProcInfo(), which walks the system's processes, and
+    // on a loaded machine that took over the hook's 10 s -- a ROOT "after each" hook, so Mocha ended the
+    // whole run there (dev.118, Zotero 11: test 392 of ~2,835). The probe now runs beside the suite: one at a
+    // time, a test whose probe would overlap the previous one's is skipped, and the hook itself is synchronous.
+    let memLast = 0, memBusy = false;
+    afterEach(function () {
+        if (memBusy) return;
+        const t = this.currentTest;
+        const title = t ? t.fullTitle() : "?";
+        let p;
+        try { p = ChromeUtils.requestProcInfo(); } catch (e) { return; }
+        memBusy = true;
+        p.then((info) => {
+            memBusy = false;
+            const now = Math.round(((info && info.memory) || 0) / 1048576);
+            const d = now - memLast;
+            if (memLast && d >= 64) {
+                const line = "MEMGROW +" + d + " " + now + " MB :: " + title;
+                try { Zotero.debug("[wv-test] " + line); } catch (e) {}
+                traceWrite(line);
+            }
+            memLast = now;
+        }, () => { memBusy = false; });
     });
 
     // Zotero.crash() stays set for the session, and from then on every main
@@ -680,7 +1508,7 @@
         if (!k) return;
         const title = t.fullTitle();
         if (wvT.retried.indexOf(title) < 0) wvT.retried.push(title);
-        const line = "[wv-test] retry " + k + " (" + (t.state || "?") + "): " + title;
+        const line = "[wv-test] retry " + k + " ended (" + (t.state || "?") + "): " + title;
         try { Zotero.debug(line); } catch (e) {}
         try { if (typeof globalThis.debug === "function") globalThis.debug(line); } catch (e) {}
     });
@@ -704,10 +1532,35 @@
         const unlisted = pending.filter(title => !wvT.PENDING_ALLOWLIST.some(a => a.re.test(title)) && !nativeRetired.some(re => re.test(title)));
         // Into the scaffold's log (its `debug` channel), so a run's pending
         // tally is visible next to the pass/fail count.
+        // The load figures (the "loaded machine" section above): failures under load and what their rerun
+        // alone gave, budgets stretched by the machine's lag, slow cleanups, root hooks that failed without
+        // ending the run, spec files that started after a failed cleanup, time paused for the maintainer.
+        const underLoad = load.failures.filter((f) => f.underLoad);
+        const passedAlone = load.reruns.filter((r) => r.verdict === "passed alone").length;
         const line = "[wv-test] pending: " + pending.length + ", allowlisted: " + (pending.length - unlisted.length) + ", unlisted: " + unlisted.length
-            + ", retried: " + wvT.retried.length;
+            + ", retried: " + wvT.retried.length + (retryAttempts ? " (" + retryAttempts + " retried attempts)" : "")
+            + ", under load: " + underLoad.length + ", flakes under load: " + passedAlone
+            + (load.reruns.length ? " (" + passedAlone + " passed alone on rerun, " + (load.reruns.length - passedAlone) + " failed again)" : "")
+            + ", machine lag: " + secs(lag.total())
+            + ", stretched: " + load.stretched.length + ", slow cleanups: " + load.slowCleanups.length
+            + ", root hook failures: " + load.rootHookFailures.length + ", dirty starts: " + load.dirtyStarts.length
+            + (load.pauses ? ", paused: " + load.pauses + "x, " + (load.pausedMs / 60000).toFixed(1) + " min" : "");
         try { Zotero.debug(line); } catch (e) {}
         try { if (typeof globalThis.debug === "function") globalThis.debug(line); } catch (e) {}
+        // A test that passed only when rerun alone is green in the count, so it is said apart, loudly: a
+        // flake to fix, not a pass to forget (gate.py and runq.py print this line in their verdict).
+        if (passedAlone) {
+            const flakes = load.reruns.filter((r) => r.verdict === "passed alone").map((r) => r.title);
+            sayLoad("[wv-test] FLAKES UNDER LOAD: " + passedAlone + " -- failed under load, passed only when rerun alone; each is a flake to fix: "
+                + flakes.join(" | "));
+        }
+        // One line per failure under load, so a reader of the log sees which reds the machine explains.
+        for (const f of underLoad) {
+            const rr = load.reruns.find((r) => r.title === f.title);
+            const l2 = "[wv-test] under load (lag " + secs(f.lag) + ", longest stall " + secs(f.stall) + "): " + f.title + " -- "
+                + (rr ? rr.verdict + " " + rr.detail : (f.kind === "test" ? "not rerun (over the " + RERUN_MAX + "-rerun cap)" : "a \"" + f.kind + "\" hook, not rerun"));
+            try { if (typeof globalThis.debug === "function") globalThis.debug(l2); } catch (e) {}
+        }
         if (unlisted.length) {
             throw new Error("pending tests without an allowlisted reason (test/000-helpers.spec.js):\n  - "
                 + unlisted.join("\n  - "));

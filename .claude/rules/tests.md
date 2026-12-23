@@ -32,6 +32,37 @@ paths:
   uiReadyPromise, the items tree's load, a free DB): without it the first
   spec's `saveTx` timed out at 20 s. The readiness spec in the same file
   is the first of every run.
+- RETRIES: on CI every test gets 2 retries (test/000-helpers.spec.js, after
+  Zotero's own CI; MJT 2026-11-20), at most 10 retried attempts per run;
+  locally none, so a flake shows. Each retry is logged ("[wv-test] retry")
+  and lands in the job's summary: a test that passed on a retry is still a
+  flake to fix, never a green to forget. A hook is never retried.
+- A LOADED MACHINE (MJT 2026-11-30; test/000-helpers.spec.js, "a loaded
+  machine"): a heartbeat measures how late the runner's Zotero is (its
+  stalls, "lag"), and every budget counts healthy time only -- Mocha's
+  timeouts (its timer and its end check, for tests and hooks), `wvT.waitFor`
+  and `wvT.sleep` get the lag added, at most 4 x the budget; a loop of your
+  own (an async predicate) takes `wvT.budget(ms).over()`, never Date.now().
+  A cleanup ("after each" / "after all") past its budget while the machine
+  lost 2 s or more is logged "cleanup slow" and gets 20 s more before it
+  fails (on a calm machine it fails at its budget); a ROOT each-hook never fails (Mocha would
+  end the whole run: dev.118, 389 of ~2,835 tests): logged, counted, the next
+  spec file flagged "dirty start". A failure with 2 s of lag or more is
+  "UNDER LOAD"; a failed TEST under load is rerun ALONE once at the end
+  (its suites' hooks around it) -- passed alone, it leaves the failed count
+  but is listed as a flake under load; failed again, red. Nothing calm is
+  ever rerun. The closing "[wv-test] pending:" line carries the figures,
+  and "[wv-test] FLAKES UNDER LOAD: N" names each test that passed only
+  alone; CI copies these lines into the job summary (test.yml).
+  So: wait through `wvT.waitFor` / `wvT.sleep`, not a timer of your own (a
+  local `setTimeout` sleep gets no stretch); never stall the main thread in
+  a root hook; a new fixed wait of 100 ms or more needs a `fixed-wait: <why>`
+  comment on its line or the line above (`npm run check:lint` counts the
+  others, baseline in scripts/lint-baseline.json). Guard:
+  test/zz-load-guard.spec.js, run only when named (it stalls Zotero ~20 s).
+  `WV_TEST_PAUSE_FLAG=<file>`: the run waits between spec files while that
+  file exists and is fresh (the maintainer's gate raises it when he is at
+  the machine).
 - SHARED HELPERS: `wvT` (test/000-helpers.spec.js, a global of the runner
   page; typed in test/wvT.d.ts) — plugin/lib/win, sleep/waitFor, withPref
   (restores a user value, clears a defaulted pref, never writes a default
@@ -40,11 +71,13 @@ paths:
   openReaderTab / domViewOf (the Xray-waived DOM view once its document
   holds a text) / closeReaderTab, createItem/erase, purgeDeadReaders.
   Prefer them to a per-file copy; a targeted run always stages the 000-
-  files. `wvT.waitFor(fn)` AWAITS what `fn` returns: a predicate that
-  returns a promise is satisfied by the promise's RESULT, not by the
-  promise existing -- return a boolean (`!!w._ready`), then await the
-  promise separately (2026-10-16: a ready-promise resolving to undefined
-  read as "never started" for three runs). A chrome-side position/selector handed to a DOM view must be
+  files. `wvT.waitFor(fn)` stops at the first TRUTHY value `fn` returns
+  (000-helpers.spec.js), and a promise is truthy: a predicate that returns
+  a promise ends the wait at once, with no retry, and the caller's `await`
+  then yields the promise's RESULT (undefined when it resolves to nothing)
+  -- return a boolean (`!!w._ready`), then await the promise separately
+  (2026-10-16: a ready-promise resolving to undefined read as "never
+  started" for three runs). A chrome-side position/selector handed to a DOM view must be
   `Cu.cloneInto(obj, pv._iframeWindow)` first or `toDisplayedRange`
   returns null (test/dom-view-fixture.spec.js runs the real views). The
   same for an EVENT built with a content window's constructor: its init
@@ -52,6 +85,19 @@ paths:
   Cu.cloneInto({ key: "Escape", bubbles: true }, view))`), or the event
   arrives with key "" and listeners ignore it (test/bm-menu-dismiss.spec.js,
   2026-10-09).
+- A spec that SEEDS the Cited by index (`_wvCbIx = lib.wvCbIndexNew()` +
+  `wvCbPut` with made-up attachment ids) holds the real pass off it: every
+  item save schedules one, `_wvCbLoad` hands the pass the index already in
+  memory, and the pass drops each record whose attachment does not exist. Wait
+  for `!_wvCbRunning` and `_wvCbLoading`, stub `_wvCbPass` on the instance for
+  the file and `delete` it after; a test that runs a real pass on purpose seeds
+  its records back after it (citing-section / citing-pass, 2026-12-06: the
+  rows emptied mid-file, on Zotero 10 only). The same for work the setup
+  starts without awaiting (This Is Me starts a Citing diff): track it and
+  settle it before the seeding, move `_wvCbEpoch` so any other diff under
+  way writes nothing, and clear what one wrote -- under load a stray diff
+  took a baseline from the seeded index after a test had cleared the pass
+  (Z11, 22 s of lag, 2026-12-06).
 - The library filter panel re-renders its sections after it opens: a spec
   that captured a section's input/list right away holds a DETACHED render.
   Re-query the live section at every step (test/filter-search-mode.spec.js).
@@ -109,11 +155,17 @@ paths:
   1.0.0-beta.1 CI's Windows runner and not in the recording (2026-11-03).
   Such marks go into wiringNormalize's `lazyPane` pattern; the section's
   own spec checks them.
-- Zotero's OWN strings reach a live check in the runner's UI locale
-  (French here: Zotero's Tags header read "1 marqueur", 2026-10-29,
-  pane-scope.spec.js): assert the l10n id, or what Weavero adds to the text,
-  never Zotero's English words. Weavero's own strings are English
-  everywhere (weavero.ftl is copied into every locale).
+- The runner's UI locale is PINNED to en-US (zotero-plugin.config.ts,
+  `intl.locale.requested`), as CI's: a temp profile follows the OS, so local
+  runs were French, and Weavero ships its own translations (`src/locale/`)
+  -- a French runner would show Weavero's
+  French and fail every spec that asserts its English.
+  `WV_TEST_LOCALE=fr-FR` runs the suite in another language on purpose.
+  Still assert Zotero's OWN strings by their l10n id or through
+  Zotero.getString, never Zotero's English words (a French runner read
+  Zotero's Tags header as "1 marqueur", 2026-10-29, pane-scope.spec.js).
+  The translations themselves are checked through Localizations of their
+  own locale (test/l10n-locales.spec.js), whatever the runner's language.
 - A DOM read right after an async reload (a tree's `reload()`, a manager
   build) is a race: the row paints on a later frame, and the CI's xvfb
   runner is slower than this machine (the manager's "no arrow" check read
@@ -124,7 +176,11 @@ paths:
   after 5 s there while the pane's row repainted (test.yml on feb95875,
   2026-10-22). Guard a RENDER RULE through the tree's own `renderItem`
   (deterministic, paint or no paint) and gate a live-DOM check of a
-  secondary window on `!win.document.hidden`.
+  secondary window on `!win.document.hidden`. But a DOM read never waits
+  for a paint: after a synchronous rebuild (`tree.invalidate()` ->
+  rerenderItem) read the row the table holds (`_jsWindow.getElementByIndex`)
+  at once -- a row that still disagrees after a poll is another defect, not a
+  late paint (hidden-collections.spec.js, 2026-11-20).
 - A change that leaves something new on a main window (a `_wv*` expando,
   a wrap on ZoteroPane / Zotero_Tabs / the views, a keyed listener)
   re-records `test/window-wiring.spec.js` in the same commit, and the
@@ -138,6 +194,26 @@ paths:
   (dev.21, dev.38) went in unrecorded and the full suite stayed red until
   2026-10-17. Per-window state that must not show up there (or keep a
   closed window alive) goes in a module-level WeakMap keyed by window.
+- A spec that opens a reader on Zotero 9/10 with two main windows takes the
+  window the reader OPENED in (`reader._window`) -- the one in front, which a
+  `focus()` in the fixture does not always make the one it meant
+  (move-tab-context-pane.spec.js, "tab is undefined", 2026-11-20); to test a
+  path where a window never comes forward, stub that window's `focus` and
+  check `Services.wm.getMostRecentWindow` before and after.
+- Zotero 11 resets a PDF page's overlays when that page's structure data
+  lands, some time after the reader opens (pdf-view.js
+  `_resetSemanticOverlayState`: the overlay revision moves, a hover still
+  rendering is dropped, an open popup is closed). A spec that hovers links
+  waits for both the pages' structure data first and hovers again only when
+  a wait FAILED after the revision moved (preview-entry-highlight.spec.js;
+  every CI failure of that spec was a beta job, 2026-11-19/20).
+- A sweep "after the disable" waits for the disable's own deferred work:
+  `_wvDisableCloseExtraWindows` runs 1.5 s after the shutdown and writes
+  disable-closed.json through the store, whose chain table sits on the Zotero
+  global while that write is in flight (zzz-disable-leftovers.spec.js,
+  2026-11-20). A read-back of a file Zotero writes on a timer (engines.json)
+  waits for the content, never only for the call that schedules it
+  (locate-icons.spec.js).
 - A NEW or changed spec is run in the runner BEFORE it is committed, and
   the full-suite gate ("after the user validates") does not excuse it:
   `WV_TEST_ENTRIES=test/foo.spec.js[,test/bar.spec.js] npm test` runs only
@@ -159,7 +235,17 @@ paths:
   plugin's own stored `onCommand(null, { menuElem })`
   (`test/menubar-window-entries.spec.js`, via `_wvMenubarMenus`). And when
   an `onShowing` both moves a menuitem and labels it: move FIRST -- a fresh
-  `acceltext` does not survive `insertBefore`.
+  `acceltext` does not survive `insertBefore`. Zotero's menubar handlers
+  live on window-level `const` objects (`ZoteroStandalone`, standalone.js):
+  a lexical binding, so `win.ZoteroStandalone` is undefined in a spec --
+  call what the handler runs (View > Layout > Tag Selector is
+  `ZoteroPane.toggleTagSelector()`, upstream-fixes.spec.js; 2026-11-20).
+- A spec that fakes an ITEM drop onto a collection row (Zotero 11's
+  `canDropOnTreeRow` / `dropOnTreeRow`) sets `Zotero.DragDrop.currentDragSource`
+  to the collection-tree row the items come from, as itemTree's onDragStart
+  does, and clears it after: Zotero's check reads
+  `currentDragSource.isTrash()` unguarded and throws on null
+  (bookmarks-pane.spec.js, 2026-11-27).
 - A test that cares about the selected collection sets it FIRST -- never
   rely on the previous test's trailing restore: an assertion failure there
   skips it, and the next test then fails on the leftover state and looks
