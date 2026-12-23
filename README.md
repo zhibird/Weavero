@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Jump between passages in Zotero PDFs and reading notes in Obsidian. This independent fork builds on [Weavero v1.3.10](https://github.com/mjthoraval/Weavero/tree/v1.3.10) by mjthoraval and contributors.
+Jump between passages in Zotero PDFs and reading notes in Obsidian. This independent fork builds on [Weavero v1.3.11](https://github.com/mjthoraval/Weavero/tree/v1.3.11) by mjthoraval and contributors.
 
 ## Install
 
@@ -48,7 +48,7 @@ Copy the note URI, paste it into the annotation comment, then open the purple li
 
 ## Source and license
 
-This fork is distributed under [AGPL-3.0](LICENSE). See [upstream Weavero](https://github.com/mjthoraval/Weavero/tree/v1.3.10) for the original filters, bookmarks, reader tools, and APIs. Releases for this edition are on [zhibird/Weavero](https://github.com/zhibird/Weavero/releases).
+This fork is distributed under [AGPL-3.0](LICENSE). See [upstream Weavero](https://github.com/mjthoraval/Weavero/tree/v1.3.11) for the original filters, bookmarks, reader tools, and APIs. Releases for this edition are on [zhibird/Weavero](https://github.com/zhibird/Weavero/releases).
 
 <details>
 <summary>Original Weavero reference</summary>
@@ -70,7 +70,7 @@ Connect your whole Zotero library for easier navigation in your research: follow
 
 **Install:** download `weavero.xpi` from the [latest release](https://github.com/mjthoraval/Weavero/releases/latest), then in Zotero: *Tools → Plugins → ⚙ → Install Plugin From File…*.
 
-Your PDFs are never modified; bookmarks stay on this computer (back up your Zotero data folder). Something wrong, or an idea? [How to report it](https://mjthoraval.github.io/Weavero/reporting), with or without AI.
+Your PDFs are never modified; bookmarks stay on this computer (back up your Zotero data folder). Something wrong? [How to report it](https://mjthoraval.github.io/Weavero/reporting), with or without AI. An idea? Share it in [Ideas](https://github.com/mjthoraval/Weavero/discussions/categories/ideas).
 
 Why Weavero works the way it does: [Weavero's philosophy](https://mjthoraval.github.io/Weavero/philosophy).
 
@@ -124,11 +124,12 @@ Weavero is free and open source. If it saves you time, you can support it: [Spon
 
 ## Contribute
 
-Contributions go through [Issues](https://github.com/mjthoraval/Weavero/issues) for now:
+Contributions go through [Issues](https://github.com/mjthoraval/Weavero/issues) and [Discussions](https://github.com/mjthoraval/Weavero/discussions) for now:
 
-- **Bugs and ideas**: [open an issue](https://github.com/mjthoraval/Weavero/issues/new/choose) and pick the form that fits. [How to report a problem](https://mjthoraval.github.io/Weavero/reporting) has a short path without AI, a prompt for AI chats, and a path for Claude Code and Codex users. Beta testers: *Settings → Weavero → Updates → Report a Beta Problem on GitHub* fills in your versions.
+- **Bugs**: [open an issue](https://github.com/mjthoraval/Weavero/issues/new/choose) and pick the form that fits. [How to report a problem](https://mjthoraval.github.io/Weavero/reporting) has a short path without AI, a prompt for AI chats, and a path for Claude Code and Codex users. Beta testers: *Settings → Weavero → Updates → Report a Beta Problem on GitHub* fills in your versions.
+- **Ideas**: look through [Ideas](https://github.com/mjthoraval/Weavero/discussions/categories/ideas) first. If yours is there, vote for it. If not, [post it](https://github.com/mjthoraval/Weavero/discussions/new?category=ideas), one idea per discussion.
 - **Questions**: ask in [Q&A](https://github.com/mjthoraval/Weavero/discussions/categories/q-a).
-- **Code**: start with an issue, and offer your branch or failing test there. Please open a pull request only once we have agreed on it.
+- **Code**: start with an issue for a fix, or with an idea for something new, and offer your branch or failing test there. Please open a pull request only once we have agreed on it.
 - **Translations** are machine-assisted: corrections by native speakers are welcome, in an issue.
 
 ## License

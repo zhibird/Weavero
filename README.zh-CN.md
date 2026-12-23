@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-在 Zotero PDF 的页码、选区、批注与 Obsidian 阅读笔记之间双向跳转。本项目基于 mjthoraval 及贡献者的 [Weavero v1.3.10](https://github.com/mjthoraval/Weavero/tree/v1.3.10) 开发。
+在 Zotero PDF 的页码、选区、批注与 Obsidian 阅读笔记之间双向跳转。本项目基于 mjthoraval 及贡献者的 [Weavero v1.3.11](https://github.com/mjthoraval/Weavero/tree/v1.3.11) 开发。
 
 ## 安装
 
@@ -48,4 +48,4 @@
 
 ## 源码与许可证
 
-本项目使用 [AGPL-3.0](LICENSE)。原版的过滤器、书签和阅读器功能见 [上游文档](https://github.com/mjthoraval/Weavero/tree/v1.3.10)。本版本的安装包见 [GitHub Releases](https://github.com/zhibird/Weavero/releases)。
+本项目使用 [AGPL-3.0](LICENSE)。原版的过滤器、书签和阅读器功能见 [上游文档](https://github.com/mjthoraval/Weavero/tree/v1.3.11)。本版本的安装包见 [GitHub Releases](https://github.com/zhibird/Weavero/releases)。
