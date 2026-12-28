@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Jump between passages in Zotero PDFs and reading notes in Obsidian. This independent fork builds on [Weavero v1.3.11](https://github.com/mjthoraval/Weavero/tree/v1.3.11) by mjthoraval and contributors.
+Jump between passages in Zotero PDFs and reading notes in Obsidian. This independent fork builds on [Weavero v1.3.12](https://github.com/mjthoraval/Weavero/tree/v1.3.12) by mjthoraval and contributors.
 
 ## Install
 
@@ -48,7 +48,7 @@ Copy the note URI, paste it into the annotation comment, then open the purple li
 
 ## Source and license
 
-This fork is distributed under [AGPL-3.0](LICENSE). See [upstream Weavero](https://github.com/mjthoraval/Weavero/tree/v1.3.11) for the original filters, bookmarks, reader tools, and APIs. Releases for this edition are on [zhibird/Weavero](https://github.com/zhibird/Weavero/releases).
+This fork is distributed under [AGPL-3.0](LICENSE). See [upstream Weavero](https://github.com/mjthoraval/Weavero/tree/v1.3.12) for the original filters, bookmarks, reader tools, and APIs. Releases for this edition are on [zhibird/Weavero](https://github.com/zhibird/Weavero/releases).
 
 <details>
 <summary>Original Weavero reference</summary>

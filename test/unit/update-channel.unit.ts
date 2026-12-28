@@ -4,7 +4,7 @@
 // update-version-order.spec.js checks that the comparator here agrees with Gecko's Services.vc.compare.
 import { expect } from "chai";
 import {
-    wvUpdCompare, wvUpdKind, wvUpdFits, wvUpdEntries, wvUpdChoose, wvUpdIssueUrl,
+    wvUpdCompare, wvUpdKind, wvUpdFits, wvUpdEntries, wvUpdEntryOk, wvUpdChoose, wvUpdIssueUrl,
 } from "../../src/lib/update-channel";
 
 describe("lib/update-channel -- version order (Mozilla's rule)", () => {
@@ -127,10 +127,44 @@ describe("lib/update-channel -- what a check does", () => {
     });
 });
 
+describe("lib/update-channel -- the entries Weavero installs", () => {
+    const REPO = "zhibird/Weavero";
+    const base = "https://github.com/zhibird/Weavero/releases/download/";
+    const e = (o: Record<string, unknown> = {}) => ({
+        version: "1.4.0", update_link: base + "v1.4.0/weavero-obsidian.xpi", update_hash: "sha512:" + "a1".repeat(64), min: "", max: "", ...o,
+    });
+    it("this version's file on the repository's release page, with a hash", () => {
+        expect(wvUpdEntryOk(e(), REPO)).to.equal(true);
+        expect(wvUpdEntryOk(e({ version: "1.4.0-beta.2", update_link: base + "v1.4.0-beta.2/weavero-obsidian.xpi" }), REPO), "a beta").to.equal(true);
+        expect(wvUpdEntryOk(e({ update_hash: "sha256:" + "0F".repeat(32) }), REPO), "sha256").to.equal(true);
+    });
+    it("no other address", () => {
+        for (const link of [
+            "", undefined, "http" + base.slice(5) + "v1.4.0/weavero-obsidian.xpi", "https://example.org/v1.4.0/weavero-obsidian.xpi",
+            "https://github.com/someone/Weavero/releases/download/v1.4.0/weavero-obsidian.xpi",
+            "https://github.com/mjthoraval/Weavero/releases/download/v1.4.0/weavero.xpi",
+            "https://github.com.example.org/zhibird/Weavero/releases/download/v1.4.0/weavero-obsidian.xpi",
+            "https://user@github.com/zhibird/Weavero/releases/download/v1.4.0/weavero-obsidian.xpi",
+            base + "v1.3.0/weavero-obsidian.xpi", base + "v1.4.0/../v1.3.0/weavero-obsidian.xpi", base + "v1.4.0/..%2fweavero.xpi",
+            base + "v1.4.0/weavero-obsidian.xpi?x=1", base + "v1.4.0/weavero-obsidian.xpi#x", base + "v1.4.0/weavero.exe", base + "v1.4.0/",
+            " " + base + "v1.4.0/weavero-obsidian.xpi", base + "v1.4.0/weavero-obsidian.xpi\n",
+        ]) expect(wvUpdEntryOk(e({ update_link: link }), REPO), String(link)).to.equal(false);
+    });
+    it("no entry without a whole hash", () => {
+        for (const h of ["", undefined, "sha512:00", "sha1:" + "a".repeat(40), "md5:" + "a".repeat(32), "sha512:" + "g".repeat(128), "sha256:" + "a".repeat(128), "a".repeat(128)]) {
+            expect(wvUpdEntryOk(e({ update_hash: h }), REPO), String(h)).to.equal(false);
+        }
+    });
+    it("no entry at all, or a version that is no version", () => {
+        expect(wvUpdEntryOk(null, REPO)).to.equal(false);
+        expect(wvUpdEntryOk(e({ version: "1.4.0/../x", update_link: base + "v1.4.0/../x/weavero-obsidian.xpi" }), REPO)).to.equal(false);
+    });
+});
+
 describe("lib/update-channel -- the Beta report link (MJT 2026-12-09, Q3)", () => {
     it("opens the beta form with the title prefix and the versions filled in", () => {
-        const u = new URL(wvUpdIssueUrl("mjthoraval/Weavero", "1.4.0-beta.3", "11.0.0", "Windows"));
-        expect(u.origin + u.pathname).to.equal("https://github.com/mjthoraval/Weavero/issues/new");
+        const u = new URL(wvUpdIssueUrl("zhibird/Weavero", "1.4.0-beta.3", "11.0.0", "Windows"));
+        expect(u.origin + u.pathname).to.equal("https://github.com/zhibird/Weavero/issues/new");
         expect(u.searchParams.get("template")).to.equal("beta.yml");
         expect(u.searchParams.get("title")).to.equal("[Beta 1.4.0-beta.3] ");
         expect(u.searchParams.get("weavero")).to.equal("1.4.0-beta.3");
